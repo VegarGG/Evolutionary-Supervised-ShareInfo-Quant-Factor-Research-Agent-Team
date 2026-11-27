@@ -524,3 +524,53 @@ def test_sanitize_lossless_json_eliminates_negative_zero() -> None:
     assert '"10": 0.0' in dumped
     assert math.copysign(1.0, cleaned["decay"]["10"]) == 1.0
     assert cleaned["arr"] == [0.0, None, None, 1.5]
+
+
+def test_guard_retains_reservation_on_post_dispatch_header_timeout(tmp_path: Path) -> None:
+    roles_yaml = Path("configs/evo/roles.yaml")
+    if not roles_yaml.exists():
+        roles_yaml = Path(__file__).resolve().parents[2] / "configs/evo/roles.yaml"
+    roles_cfg = load_evo_roles_config(roles_yaml)
+
+    policy = BudgetPolicy(
+        total_micro_cny=200_000_000,
+        carry_micro_cny=0,
+        carry_requests=0,
+        carry_source_sha256="0" * 64,
+        package_micro_cny=50_000_000,
+        input_micro_cny_per_token=2,
+        output_micro_cny_per_token=3,
+        provider_context_tokens=131072,
+        provider_max_output_tokens=16384,
+        concurrency=4,
+        max_requests_per_step=20,
+    )
+    base_ledger = Ledger(tmp_path / "spend.sqlite3", policy)
+    evo_ledger = StageASpendLedger(
+        base_ledger, roles_cfg, "timeout-camp", sublimit_micro_cny=5_000_000
+    )
+
+    def header_timeout_handler(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out waiting for upstream response headers")
+
+    proxy = MultiRouteGuardProxy(
+        ledger=evo_ledger,
+        wire_dir=tmp_path / "wire",
+        allowed_models={"glm-5.4"},
+        allowed_tools={"archive_status"},
+        credentials={"ZAI_CODING_CN_API_KEY": "fake-glm-key"},
+        http_client_factory=lambda: httpx.Client(
+            transport=httpx.MockTransport(header_timeout_handler)
+        ),
+        bind_server=False,
+    )
+    status, _ = proxy.dispatch_inprocess(
+        json.dumps({"model": "glm-5.4", "messages": [{"role": "user", "content": "hi"}]}).encode(),
+        relay_key=proxy.local_key,
+        session_id="orch",
+    )
+    assert status == 502
+    snap = base_ledger.snapshot()
+    assert len(snap["calls"]) == 1
+    assert snap["calls"][0]["state"] == "unknown"
+    assert snap["unresolved_micro_cny"] > 0

@@ -351,6 +351,7 @@ class MultiRouteGuardProxy:
                     or "root"
                 )
                 request_id: str | None = None
+                upstream_dispatched = False
                 response_started = False
                 model = "unknown"
 
@@ -435,6 +436,7 @@ class MultiRouteGuardProxy:
                             time.sleep(delay)
                         try:
                             with proxy.http_client_factory() as client:
+                                upstream_dispatched = True
                                 with client.stream(
                                     "POST",
                                     upstream_url,
@@ -462,9 +464,14 @@ class MultiRouteGuardProxy:
                                     if resp.status_code != 200:
                                         err_bytes = resp.read()
                                         (call_dir / "error_body.txt").write_bytes(err_bytes[:8192])
-                                        proxy.ledger.abort_pre_http(
-                                            request_id, f"HTTP_{resp.status_code}"
-                                        )
+                                        if resp.status_code >= 500 or resp.status_code == 408:
+                                            proxy.ledger.mark_unknown_stream(
+                                                request_id, f"HTTP_{resp.status_code}"
+                                            )
+                                        else:
+                                            proxy.ledger.abort_pre_http(
+                                                request_id, f"HTTP_{resp.status_code}"
+                                            )
                                         self._json_error(
                                             resp.status_code,
                                             f"Upstream HTTP {resp.status_code}",
@@ -516,6 +523,7 @@ class MultiRouteGuardProxy:
                         except (httpx.ConnectTimeout, httpx.ConnectError) as conn_exc:
                             if response_started:
                                 raise
+                            upstream_dispatched = False
                             last_conn_err = conn_exc
 
                     if last_conn_err is not None:
@@ -557,12 +565,13 @@ class MultiRouteGuardProxy:
                         self._json_error(409, str(exc))
                 except Exception as exc:
                     if request_id:
-                        if response_started:
+                        if upstream_dispatched or response_started:
                             proxy.ledger.mark_unknown_stream(request_id, type(exc).__name__)
                         else:
                             proxy.ledger.abort_pre_http(request_id, type(exc).__name__)
                     if not response_started:
-                        self._json_error(500, f"Guard relay error: {type(exc).__name__}")
+                        status_out = 502 if upstream_dispatched else 500
+                        self._json_error(status_out, f"Guard relay error: {type(exc).__name__}")
 
             def _json_error(self, status: int, message: str) -> None:
                 payload = json.dumps(
@@ -620,6 +629,7 @@ class MultiRouteGuardProxy:
         if not secrets.compare_digest(relay_key, self.local_key):
             return 401, b'{"error":"invalid local relay credential"}'
         request_id: str | None = None
+        upstream_dispatched = False
         response_started = False
         try:
             body = json.loads(raw_body)
@@ -677,6 +687,7 @@ class MultiRouteGuardProxy:
                     time.sleep(delay)
                 try:
                     with self.http_client_factory() as client:
+                        upstream_dispatched = True
                         with client.stream(
                             "POST",
                             spec["upstream_url"],
@@ -685,7 +696,14 @@ class MultiRouteGuardProxy:
                         ) as resp:
                             last_conn_err = None
                             if resp.status_code != 200:
-                                self.ledger.abort_pre_http(request_id, f"HTTP_{resp.status_code}")
+                                if resp.status_code >= 500 or resp.status_code == 408:
+                                    self.ledger.mark_unknown_stream(
+                                        request_id, f"HTTP_{resp.status_code}"
+                                    )
+                                else:
+                                    self.ledger.abort_pre_http(
+                                        request_id, f"HTTP_{resp.status_code}"
+                                    )
                                 return resp.status_code, b'{"error":"upstream non-200"}'
                             response_started = True
                             for line in resp.iter_lines():
@@ -698,6 +716,7 @@ class MultiRouteGuardProxy:
                 except (httpx.ConnectTimeout, httpx.ConnectError) as exc:
                     if response_started:
                         raise
+                    upstream_dispatched = False
                     last_conn_err = exc
             if last_conn_err is not None:
                 self.ledger.abort_pre_http(request_id, type(last_conn_err).__name__)
@@ -711,6 +730,15 @@ class MultiRouteGuardProxy:
             if request_id:
                 self.ledger.abort_pre_http(request_id, str(exc))
             return 409, json.dumps({"error": str(exc)}).encode("utf-8")
+        except Exception as exc:
+            if request_id:
+                if upstream_dispatched or response_started:
+                    self.ledger.mark_unknown_stream(request_id, type(exc).__name__)
+                else:
+                    self.ledger.abort_pre_http(request_id, type(exc).__name__)
+            if upstream_dispatched or response_started:
+                return 502, b'{"error":"upstream stream or header failure; reservation retained"}'
+            return 500, json.dumps({"error": type(exc).__name__}).encode("utf-8")
 
 
 def make_default_campaign_ledger(private_dir: Path) -> Ledger:
