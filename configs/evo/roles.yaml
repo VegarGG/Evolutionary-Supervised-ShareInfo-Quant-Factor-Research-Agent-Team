@@ -2,7 +2,8 @@ version: '1'
 active_profile: glm_hetero
 
 stage_a_budget:
-  stage_a_sublimit_cny: 50.0
+  # Amended 50.0 -> 65.0 CNY per owner instruction (2026-11-27) within unchanged 200.0 CNY global ceiling
+  stage_a_sublimit_cny: 65.0
   original_campaign_ceiling_cny: 200.0
   max_concurrency: 3
   worker_w0_eval_quota: 6

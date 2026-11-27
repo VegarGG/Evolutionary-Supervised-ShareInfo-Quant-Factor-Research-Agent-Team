@@ -166,7 +166,10 @@ class StageASpendLedger:
                 "WHERE step LIKE 'evo:%' AND state != 'aborted_pre_http'"
             ).fetchone()[0]
             if stage_a_used + reservation > self.sublimit_micro_cny:
-                raise BudgetRefused("Stage A 50 CNY sublimit exhausted or reserved")
+                raise BudgetRefused(
+                    f"Stage A {self.sublimit_micro_cny / 1_000_000:g} CNY sublimit "
+                    "exhausted or reserved"
+                )
 
             if self.base._effective_total(db) + reservation > self.base.policy.total_micro_cny:
                 raise BudgetRefused("Original 200 CNY cumulative campaign budget exhausted")

@@ -35,7 +35,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--profile", default="glm_hetero")
     parser.add_argument("--sublimit-cny", type=float, default=None)
     parser.add_argument("--poll-interval-seconds", type=float, default=0.25)
-    parser.add_argument("--feedback-wait-seconds", type=float, default=15.0)
+    parser.add_argument("--feedback-wait-seconds", type=float, default=60.0)
     args = parser.parse_args(argv)
 
     private_dir = args.private.resolve()
