@@ -237,8 +237,15 @@ class BoundedWorkbench:
                 "expected_sign INTEGER NOT NULL, "
                 "horizon_days INTEGER NOT NULL, "
                 "cache_key TEXT NOT NULL, "
+                "state TEXT NOT NULL DEFAULT 'completed', "
                 "result_json TEXT NOT NULL)"
             )
+            try:
+                db.execute(
+                    "ALTER TABLE w0_trial_ledger ADD COLUMN state TEXT NOT NULL DEFAULT 'completed'"
+                )
+            except sqlite3.OperationalError:
+                pass
             db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_w0_worker ON w0_trial_ledger(worker_id, cache_key)"
             )
@@ -271,12 +278,13 @@ class BoundedWorkbench:
                 row = db.execute(
                     "SELECT result_json FROM w0_trial_ledger "
                     "WHERE worker_id=? AND ast_hash=? AND expected_sign=? AND horizon_days=? "
-                    "ORDER BY id DESC LIMIT 1",
+                    "AND state='completed' ORDER BY id DESC LIMIT 1",
                     (worker_id, ast_hash, expected_sign, horizon_days),
                 ).fetchone()
             else:
                 row = db.execute(
-                    "SELECT result_json FROM w0_trial_ledger WHERE worker_id=? AND ast_hash=? "
+                    "SELECT result_json FROM w0_trial_ledger "
+                    "WHERE worker_id=? AND ast_hash=? AND state='completed' "
                     "ORDER BY id DESC LIMIT 1",
                     (worker_id, ast_hash),
                 ).fetchone()
@@ -482,14 +490,20 @@ class BoundedWorkbench:
         cache_key = f"{ast_hash}:s{expected_sign}:h{horizon_days}"
 
         cached_row = None
+        trial_id: int | None = None
         with self._db() as db:
             cached = db.execute(
-                "SELECT result_json FROM w0_trial_ledger WHERE worker_id=? AND cache_key=?",
+                "SELECT result_json FROM w0_trial_ledger "
+                "WHERE worker_id=? AND cache_key=? AND state='completed'",
                 (worker_id, cache_key),
             ).fetchone()
             if cached:
                 cached_row = cached[0]
             else:
+                w_pending = db.execute(
+                    "SELECT 1 FROM w0_trial_ledger WHERE worker_id=? AND cache_key=?",
+                    (worker_id, cache_key),
+                ).fetchone()
                 w_used = db.execute(
                     "SELECT COUNT(DISTINCT cache_key) FROM w0_trial_ledger WHERE worker_id=?",
                     (worker_id,),
@@ -503,7 +517,7 @@ class BoundedWorkbench:
                     (generation, ast_hash),
                 ).fetchone()
 
-                if w_used >= self.max_evals_per_worker:
+                if not w_pending and w_used >= self.max_evals_per_worker:
                     return {
                         "ok": False,
                         "reason_code": "W0_WORKER_QUOTA_EXHAUSTED",
@@ -520,6 +534,26 @@ class BoundedWorkbench:
                         "error": f"Generation {generation} exhausted its {max_g} W0 evaluations.",
                     }
 
+                cur = db.execute(
+                    "INSERT INTO w0_trial_ledger "
+                    "(at, generation, worker_id, ast_hash, canonical_expression, expected_sign, "
+                    "horizon_days, cache_key, state, result_json) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        datetime.now(UTC).isoformat(),
+                        generation,
+                        worker_id,
+                        ast_hash,
+                        canonical_expr,
+                        expected_sign,
+                        horizon_days,
+                        cache_key,
+                        "pending",
+                        "",
+                    ),
+                )
+                assert cur.lastrowid is not None
+                trial_id = int(cur.lastrowid)
+
         if cached_row is not None:
             saved = json.loads(cached_row)
             out = {k: v for k, v in saved.items() if not k.startswith("_")}
@@ -527,192 +561,194 @@ class BoundedWorkbench:
             out["quota"] = self.quota_status(worker_id, generation)
             return out
 
-        mat, analysis = self.wb.values(canonical_expr)
-        other_mats: dict[str, np.ndarray] = {}
-        for cid, expr in (archive_expressions or {}).items():
-            if expr != canonical_expr:
+        assert trial_id is not None
+        try:
+            mat, analysis = self.wb.values(canonical_expr)
+            other_mats: dict[str, np.ndarray] = {}
+            for cid, expr in (archive_expressions or {}).items():
+                if expr != canonical_expr:
+                    try:
+                        other_mats[cid] = self.wb.values(expr)[0]
+                    except Exception:
+                        pass
+
+            settings = self.wb.settings.model_copy(update={"primary_horizon": horizon_days})
+            eval_res = evaluate_factor(
+                mat,
+                self.wb.market,
+                self.wb.window.start,
+                self.wb.window.end,
+                expected_sign,
+                settings,
+                other_mats,
+            )
+            m = eval_res.metrics
+
+            bt_settings = BacktestSettings.from_protocol(self.protocol, None, None)
+            bt = run_backtest(
+                expected_sign * mat,
+                self.wb.market,
+                self.wb.window.start,
+                self.wb.window.end,
+                bt_settings,
+            ).metrics
+
+            early_m = evaluate_factor(
+                mat,
+                self.wb.market,
+                self._early_bounds[0],
+                self._early_bounds[1],
+                expected_sign,
+                settings,
+            ).metrics
+            late_m = evaluate_factor(
+                mat,
+                self.wb.market,
+                self._late_bounds[0],
+                self._late_bounds[1],
+                expected_sign,
+                settings,
+            ).metrics
+            e_ic = (expected_sign * early_m.rankic_mean) if early_m.rankic_mean is not None else 0.0
+            l_ic = (expected_sign * late_m.rankic_mean) if late_m.rankic_mean is not None else 0.0
+            split_consistent = bool(e_ic > 0.002 and l_ic > 0.002)
+
+            ric_series = eval_res.series.rank_ic
+            block_size = max(40, len(ric_series) // 4)
+            pos_blocks, total_blocks = 0, 0
+            for offset in range(0, len(ric_series), block_size):
+                chunk = ric_series[offset : offset + block_size]
+                fin = chunk[np.isfinite(chunk)]
+                if fin.size >= 15:
+                    total_blocks += 1
+                    if float(expected_sign * np.mean(fin)) > 0:
+                        pos_blocks += 1
+
+            w1_gates = self.protocol.get("gates", {}).get("w1_factor", {})
+            cov_min = float(self.protocol.get("screening", {}).get("coverage_min", 0.75))
+            flags = compute_diagnostic_flags(
+                m, bt.max_drawdown, split_consistent, w1_gates, cov_min
+            )
+
+            signed_ic = float(expected_sign * (m.rankic_mean or 0.0))
+            signed_ir = float(expected_sign * (m.rankic_ir or 0.0))
+            max_turn = float(max(m.top_turnover or 0.0, m.bottom_turnover or 0.0))
+            max_corr = float(m.library_correlation.max_abs or 0.0)
+            fitness = compute_w0_fitness(
+                signed_ic,
+                signed_ir,
+                float(m.monotonicity or 0.0),
+                max_turn,
+                max_corr,
+                analysis.complexity,
+                split_consistent,
+            )
+
+            parent_delta: dict[str, Any] | None = None
+            if parent_record is not None:
+                p_diag = parent_record.get("w0_diagnostics", {})
+                p_sig = p_diag.get("signal", {})
+                p_exec = p_diag.get("execution_banded", {})
+                p_flags = set(p_diag.get("diagnostic_flags", []))
+                cur_flags = set(flags)
                 try:
-                    other_mats[cid] = self.wb.values(expr)[0]
+                    p_tree = compile_expression(
+                        parent_record["canonical_expression"], self.wb.limits
+                    ).tree
+                    c_tree = compile_expression(canonical_expr, self.wb.limits).tree
+                    edits = ast_diff(p_tree, c_tree)
                 except Exception:
-                    pass
+                    edits = None
+                parent_delta = {
+                    "parent_id": parent_record["candidate_id"],
+                    "ast_diff": edits,
+                    "delta_signed_rankic": _round_opt(
+                        signed_ic - float(p_sig.get("signed_rankic_mean") or 0.0), 3
+                    ),
+                    "delta_turnover": _round_opt(
+                        max_turn - float(p_exec.get("turnover") or 0.0), 2
+                    ),
+                    "delta_w0_fitness": round(
+                        fitness - float(parent_record.get("w0_fitness", 0.0)), 4
+                    ),
+                    "flags_resolved": sorted(p_flags - cur_flags),
+                    "flags_added": sorted(cur_flags - p_flags),
+                }
 
-        settings = self.wb.settings.model_copy(update={"primary_horizon": horizon_days})
-        eval_res = evaluate_factor(
-            mat,
-            self.wb.market,
-            self.wb.window.start,
-            self.wb.window.end,
-            expected_sign,
-            settings,
-            other_mats,
-        )
-        m = eval_res.metrics
-
-        bt_settings = BacktestSettings.from_protocol(self.protocol, None, None)
-        bt = run_backtest(
-            expected_sign * mat,
-            self.wb.market,
-            self.wb.window.start,
-            self.wb.window.end,
-            bt_settings,
-        ).metrics
-
-        early_m = evaluate_factor(
-            mat,
-            self.wb.market,
-            self._early_bounds[0],
-            self._early_bounds[1],
-            expected_sign,
-            settings,
-        ).metrics
-        late_m = evaluate_factor(
-            mat,
-            self.wb.market,
-            self._late_bounds[0],
-            self._late_bounds[1],
-            expected_sign,
-            settings,
-        ).metrics
-        e_ic = (expected_sign * early_m.rankic_mean) if early_m.rankic_mean is not None else 0.0
-        l_ic = (expected_sign * late_m.rankic_mean) if late_m.rankic_mean is not None else 0.0
-        split_consistent = bool(e_ic > 0.002 and l_ic > 0.002)
-
-        ric_series = eval_res.series.rank_ic
-        block_size = max(40, len(ric_series) // 4)
-        pos_blocks, total_blocks = 0, 0
-        for offset in range(0, len(ric_series), block_size):
-            chunk = ric_series[offset : offset + block_size]
-            fin = chunk[np.isfinite(chunk)]
-            if fin.size >= 15:
-                total_blocks += 1
-                if float(expected_sign * np.mean(fin)) > 0:
-                    pos_blocks += 1
-
-        w1_gates = self.protocol.get("gates", {}).get("w1_factor", {})
-        cov_min = float(self.protocol.get("screening", {}).get("coverage_min", 0.75))
-        flags = compute_diagnostic_flags(m, bt.max_drawdown, split_consistent, w1_gates, cov_min)
-
-        signed_ic = float(expected_sign * (m.rankic_mean or 0.0))
-        signed_ir = float(expected_sign * (m.rankic_ir or 0.0))
-        max_turn = float(max(m.top_turnover or 0.0, m.bottom_turnover or 0.0))
-        max_corr = float(m.library_correlation.max_abs or 0.0)
-        fitness = compute_w0_fitness(
-            signed_ic,
-            signed_ir,
-            float(m.monotonicity or 0.0),
-            max_turn,
-            max_corr,
-            analysis.complexity,
-            split_consistent,
-        )
-
-        parent_delta: dict[str, Any] | None = None
-        if parent_record is not None:
-            p_diag = parent_record.get("w0_diagnostics", {})
-            p_sig = p_diag.get("signal", {})
-            p_exec = p_diag.get("execution_banded", {})
-            p_flags = set(p_diag.get("diagnostic_flags", []))
-            cur_flags = set(flags)
-            try:
-                p_tree = compile_expression(
-                    parent_record["canonical_expression"], self.wb.limits
-                ).tree
-                c_tree = compile_expression(canonical_expr, self.wb.limits).tree
-                edits = ast_diff(p_tree, c_tree)
-            except Exception:
-                edits = None
-            parent_delta = {
-                "parent_id": parent_record["candidate_id"],
-                "ast_diff": edits,
-                "delta_signed_rankic": _round_opt(
-                    signed_ic - float(p_sig.get("signed_rankic_mean") or 0.0), 3
-                ),
-                "delta_turnover": _round_opt(max_turn - float(p_exec.get("turnover") or 0.0), 2),
-                "delta_w0_fitness": round(fitness - float(parent_record.get("w0_fitness", 0.0)), 4),
-                "flags_resolved": sorted(p_flags - cur_flags),
-                "flags_added": sorted(cur_flags - p_flags),
-            }
-
-        payload: dict[str, Any] = {
-            "ok": True,
-            "visibility": "research_non_official",
-            "window": "W0",
-            "snapshot_id": self.wb.snapshot.snapshot_id,
-            "canonical_expression": canonical_expr,
-            "ast_hash": ast_hash,
-            "explanation": val["explanation"],
-            "expected_sign": expected_sign,
-            "horizon_days": horizon_days,
-            "complexity": {
-                "nodes": analysis.nodes,
-                "depth": analysis.depth,
-                "fields": list(analysis.fields),
-                "max_lookback_days": analysis.max_lookback_days,
-                "complexity": analysis.complexity,
-            },
-            "signal": {
-                "signed_rankic_mean": _round_opt(signed_ic, 3),
-                "signed_rankic_ir": _round_opt(signed_ir, 2),
-                "rankic_t_nw": _round_opt(
-                    expected_sign * m.rankic_t_nw if m.rankic_t_nw is not None else None, 1
-                ),
-                "monotonicity": _round_opt(m.monotonicity, 2),
-                "hit_ratio": _round_opt(m.hit_ratio, 2),
-                "size_neutral_signed_rankic": _round_opt(
-                    expected_sign * m.size_neutral_rankic
-                    if m.size_neutral_rankic is not None
-                    else None,
-                    3,
-                ),
-                "coverage": _round_opt(m.coverage, 2),
-                "decay_signed_rankic": {
-                    k: _round_opt(expected_sign * v if v is not None else None, 3)
-                    for k, v in m.decay.items()
+            payload: dict[str, Any] = {
+                "ok": True,
+                "visibility": "research_non_official",
+                "window": "W0",
+                "snapshot_id": self.wb.snapshot.snapshot_id,
+                "canonical_expression": canonical_expr,
+                "ast_hash": ast_hash,
+                "explanation": val["explanation"],
+                "expected_sign": expected_sign,
+                "horizon_days": horizon_days,
+                "complexity": {
+                    "nodes": analysis.nodes,
+                    "depth": analysis.depth,
+                    "fields": list(analysis.fields),
+                    "max_lookback_days": analysis.max_lookback_days,
+                    "complexity": analysis.complexity,
                 },
-            },
-            "stability": {
-                "w0_early_signed_rankic": _round_opt(e_ic, 3),
-                "w0_late_signed_rankic": _round_opt(l_ic, 3),
-                "subperiod_positive_blocks": f"{pos_blocks}/{total_blocks}",
-                "split_consistent": split_consistent,
-            },
-            "execution_banded": {
-                "turnover": _round_opt(max_turn, 2),
-                "avg_holding_days": _round_opt(bt.average_holding_days, 1),
-                "net_sharpe_band": _net_sharpe_band(bt.sharpe),
-                "ls_net_sharpe_band": _net_sharpe_band(m.ls_net_sharpe),
-                "max_drawdown_band": _drawdown_band(bt.max_drawdown),
-                "cost_drag_band": _cost_drag_band(m.ls_gross_mean, m.ls_net_mean),
-            },
-            "orthogonality": {
-                "max_archive_corr": _round_opt(max_corr, 2),
-                "most_correlated_id": m.library_correlation.argmax,
-                "max_fingerprint_similarity": val["max_fingerprint_similarity"],
-                "nearest_fingerprint_id": val["nearest_candidate_id"],
-                "is_near_duplicate": val["is_near_duplicate"],
-            },
-            "diagnostic_flags": flags,
-            "w0_fitness": fitness,
-            "parent_delta": parent_delta,
-            "_fingerprint": val["_fingerprint"],
-        }
+                "signal": {
+                    "signed_rankic_mean": _round_opt(signed_ic, 3),
+                    "signed_rankic_ir": _round_opt(signed_ir, 2),
+                    "rankic_t_nw": _round_opt(
+                        expected_sign * m.rankic_t_nw if m.rankic_t_nw is not None else None, 1
+                    ),
+                    "monotonicity": _round_opt(m.monotonicity, 2),
+                    "hit_ratio": _round_opt(m.hit_ratio, 2),
+                    "size_neutral_signed_rankic": _round_opt(
+                        expected_sign * m.size_neutral_rankic
+                        if m.size_neutral_rankic is not None
+                        else None,
+                        3,
+                    ),
+                    "coverage": _round_opt(m.coverage, 2),
+                    "decay_signed_rankic": {
+                        k: _round_opt(expected_sign * v if v is not None else None, 3)
+                        for k, v in m.decay.items()
+                    },
+                },
+                "stability": {
+                    "w0_early_signed_rankic": _round_opt(e_ic, 3),
+                    "w0_late_signed_rankic": _round_opt(l_ic, 3),
+                    "subperiod_positive_blocks": f"{pos_blocks}/{total_blocks}",
+                    "split_consistent": split_consistent,
+                },
+                "execution_banded": {
+                    "turnover": _round_opt(max_turn, 2),
+                    "avg_holding_days": _round_opt(bt.average_holding_days, 1),
+                    "net_sharpe_band": _net_sharpe_band(bt.sharpe),
+                    "ls_net_sharpe_band": _net_sharpe_band(m.ls_net_sharpe),
+                    "max_drawdown_band": _drawdown_band(bt.max_drawdown),
+                    "cost_drag_band": _cost_drag_band(m.ls_gross_mean, m.ls_net_mean),
+                },
+                "orthogonality": {
+                    "max_archive_corr": _round_opt(max_corr, 2),
+                    "most_correlated_id": m.library_correlation.argmax,
+                    "max_fingerprint_similarity": val["max_fingerprint_similarity"],
+                    "nearest_fingerprint_id": val["nearest_candidate_id"],
+                    "is_near_duplicate": val["is_near_duplicate"],
+                },
+                "diagnostic_flags": flags,
+                "w0_fitness": fitness,
+                "parent_delta": parent_delta,
+                "_fingerprint": val["_fingerprint"],
+            }
+        except BaseException:
+            with self._db() as db:
+                db.execute(
+                    "DELETE FROM w0_trial_ledger WHERE id=? AND state='pending'", (trial_id,)
+                )
+            raise
 
         with self._db() as db:
             db.execute(
-                "INSERT INTO w0_trial_ledger "
-                "(at, generation, worker_id, ast_hash, canonical_expression, expected_sign, "
-                "horizon_days, cache_key, result_json) VALUES (?,?,?,?,?,?,?,?,?)",
-                (
-                    datetime.now(UTC).isoformat(),
-                    generation,
-                    worker_id,
-                    ast_hash,
-                    canonical_expr,
-                    expected_sign,
-                    horizon_days,
-                    cache_key,
-                    json.dumps(payload, sort_keys=True),
-                ),
+                "UPDATE w0_trial_ledger SET state='completed', result_json=? WHERE id=?",
+                (json.dumps(payload, sort_keys=True), trial_id),
             )
         out = {k: v for k, v in payload.items() if not k.startswith("_")}
         out["quota"] = self.quota_status(worker_id, generation)

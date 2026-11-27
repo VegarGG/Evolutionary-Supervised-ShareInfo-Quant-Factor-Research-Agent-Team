@@ -574,3 +574,81 @@ def test_guard_retains_reservation_on_post_dispatch_header_timeout(tmp_path: Pat
     assert len(snap["calls"]) == 1
     assert snap["calls"][0]["state"] == "unknown"
     assert snap["unresolved_micro_cny"] > 0
+
+
+def test_bounded_workbench_atomic_concurrent_generation_quota(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    import qfh_evo.bounded_workbench as bwb_mod
+
+    built, _epoch, _full_proto, pub_card, _, _ = _make_fixture_world(tmp_path)
+    bwb = BoundedWorkbench(
+        built.snapshots["research"].path,
+        pub_card,
+        tmp_path / "w0_concurrent.sqlite3",
+        max_evals_per_worker=6,
+        max_evals_per_generation=1,
+    )
+
+    real_eval = bwb_mod.evaluate_factor
+    entered = threading.Event()
+    release = threading.Event()
+    eval_calls = {"n": 0}
+    eval_lock = threading.Lock()
+
+    def gated_eval(*args, **kwargs):
+        with eval_lock:
+            eval_calls["n"] += 1
+        entered.set()
+        release.wait(timeout=5.0)
+        return real_eval(*args, **kwargs)
+
+    monkeypatch.setattr(bwb_mod, "evaluate_factor", gated_eval)
+
+    results: list[dict] = []
+
+    def worker_one() -> None:
+        results.append(
+            bwb.evaluate_w0_bounded(
+                worker_id="w1",
+                generation=1,
+                expression="Rank(Pct($close, 5))",
+                expected_sign=1,
+                horizon_days=5,
+            )
+        )
+
+    def worker_two() -> None:
+        entered.wait(timeout=5.0)
+        try:
+            results.append(
+                bwb.evaluate_w0_bounded(
+                    worker_id="w2",
+                    generation=1,
+                    expression="Rank(-Std($ret, 20))",
+                    expected_sign=1,
+                    horizon_days=5,
+                )
+            )
+        finally:
+            release.set()
+
+    t1 = threading.Thread(target=worker_one)
+    t2 = threading.Thread(target=worker_two)
+    t1.start()
+    t2.start()
+    t1.join(timeout=10.0)
+    t2.join(timeout=10.0)
+
+    assert len(results) == 2
+    ok_res = [r for r in results if r.get("ok")]
+    denied = [r for r in results if not r.get("ok")]
+    assert len(ok_res) == 1
+    assert len(denied) == 1
+    assert denied[0]["reason_code"] == "W0_GENERATION_QUOTA_EXHAUSTED"
+    # Worker 2 was rejected atomically before evaluate_factor was ever invoked for its expression!
+    assert bwb.quota_status("w1", 1)["generation_used"] == 1
+    # Worker 1 runs evaluate_factor 3 times (full W0 + early + late); worker 2 runs 0.
+    assert eval_calls["n"] == 3
