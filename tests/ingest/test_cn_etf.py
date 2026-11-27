@@ -15,6 +15,7 @@ from qfr_core.config import EpochConfig, WindowConfig
 from qfr_core.data.snapshot import open_research_snapshot
 from qfr_core.workbench import Workbench
 from qfr_eval.ingest.cn_etf import (
+    EtfIngestError,
     IfindEtfConnector,
     RiceQuantEtfConnector,
     build_cn_etf_snapshots,
@@ -187,3 +188,38 @@ def test_asof_csi300_subset_prevents_future_lookahead() -> None:
     picked = select_asof_csi300_subset(membership, avail, date(2022, 1, 4), subset_size=6)
     assert len(picked) == 6
     assert "SH609999" not in picked
+
+
+def test_cn_etf_requires_pinned_public_provider_and_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import qfr_eval.ingest.cn_etf as cn_etf_mod
+
+    epoch = _epoch()
+    symbols = [f"SH5128{i:02d}" for i in range(16)]
+
+    # Unpinned "public_download" mode is no longer accepted.
+    with pytest.raises(EtfIngestError, match="unsupported ETF provider"):
+        build_cn_etf_snapshots(
+            tmp_path / "w1",
+            epoch,
+            provider="public_download",  # type: ignore[arg-type]
+            symbols=symbols,
+        )
+
+    # Pinned "public_tencent" must fail closed without falling back to EastMoney.
+    eastmoney_called = {"n": 0}
+
+    def fail_tencent(*_args, **_kwargs):
+        raise EtfIngestError("simulated Tencent failure")
+
+    def spy_eastmoney(*_args, **_kwargs):
+        eastmoney_called["n"] += 1
+        raise AssertionError("EastMoney fallback must not be called")
+
+    monkeypatch.setattr(cn_etf_mod, "fetch_public_tencent_etf_bars", fail_tencent)
+    monkeypatch.setattr(cn_etf_mod, "fetch_public_eastmoney_etf_bars", spy_eastmoney)
+
+    with pytest.raises(EtfIngestError, match="simulated Tencent failure"):
+        build_cn_etf_snapshots(tmp_path / "w2", epoch, provider="public_tencent", symbols=symbols)
+    assert eastmoney_called["n"] == 0

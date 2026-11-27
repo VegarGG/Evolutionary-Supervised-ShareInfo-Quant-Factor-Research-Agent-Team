@@ -597,7 +597,9 @@ def build_cn_etf_snapshots(
     work_dir: Path,
     epoch: EpochConfig,
     *,
-    provider: Literal["public_cache", "public_download", "rqdata", "ifind"] = "public_cache",
+    provider: Literal[
+        "public_cache", "public_tencent", "public_eastmoney", "rqdata", "ifind"
+    ] = "public_cache",
     symbols: list[str] | None = None,
     warmup_calendar_days: int = 300,
     credentials: dict[str, str] | None = None,
@@ -621,17 +623,33 @@ def build_cn_etf_snapshots(
 
     if provider == "public_cache":
         observations, manifest = load_cached_etf_bundle(cache_dir)
-    elif provider == "public_download":
+    elif provider == "public_tencent":
         if (cache_dir / "manifest.json").is_file():
             observations, manifest = load_cached_etf_bundle(cache_dir)
+            if manifest.provider != "public_tencent":
+                raise EtfIngestError(
+                    f"cached ETF bundle provider is {manifest.provider!r}, "
+                    "cannot satisfy pinned provider 'public_tencent'"
+                )
         else:
-            try:
-                obs = fetch_public_tencent_etf_bars(target_symbols, start, end)
-                prov_name: Literal["public_tencent", "public_eastmoney"] = "public_tencent"
-            except Exception:
-                obs = fetch_public_eastmoney_etf_bars(target_symbols, start, end)
-                prov_name = "public_eastmoney"
-            _, manifest = save_etf_bundle(obs, cache_dir, prov_name, start, end, target_symbols)
+            obs = fetch_public_tencent_etf_bars(target_symbols, start, end)
+            _, manifest = save_etf_bundle(
+                obs, cache_dir, "public_tencent", start, end, target_symbols
+            )
+            observations = obs
+    elif provider == "public_eastmoney":
+        if (cache_dir / "manifest.json").is_file():
+            observations, manifest = load_cached_etf_bundle(cache_dir)
+            if manifest.provider != "public_eastmoney":
+                raise EtfIngestError(
+                    f"cached ETF bundle provider is {manifest.provider!r}, "
+                    "cannot satisfy pinned provider 'public_eastmoney'"
+                )
+        else:
+            obs = fetch_public_eastmoney_etf_bars(target_symbols, start, end)
+            _, manifest = save_etf_bundle(
+                obs, cache_dir, "public_eastmoney", start, end, target_symbols
+            )
             observations = obs
     elif provider == "rqdata":
         lic = (credentials or {}).get("license")
