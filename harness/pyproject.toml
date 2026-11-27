@@ -13,6 +13,8 @@ dependencies = [
   "psutil==7.2.2",
   "mcp==1.26.0",
   "zstandard==0.25.0",
+  "qfr-core",
+  "qfr-eval",
 ]
 
 [dependency-groups]
@@ -20,6 +22,10 @@ dev = ["pytest==9.0.2", "ruff==0.15.4"]
 
 [tool.uv]
 package = false
+
+[tool.uv.sources]
+qfr-core = { path = "../packages/qfr_core", editable = true }
+qfr-eval = { path = "../packages/qfr_eval", editable = true }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
