@@ -11,6 +11,8 @@ Enforces Non-Negotiable Invariants 1-9 and 12:
 
 from __future__ import annotations
 
+import hashlib
+import importlib.metadata
 import json
 import math
 import sqlite3
@@ -94,6 +96,13 @@ def _deflated_sharpe_proxy(sharpe_obs: float | None, n_trials: int, days: int) -
     return round(0.5 * (1.0 + math.erf(z / math.sqrt(2.0))), 4)
 
 
+def compute_evaluator_code_version() -> str:
+    """Return a deterministic identifier binding evaluator code + qfr-core package version."""
+    qfr_ver = importlib.metadata.version("qfr-core")
+    src_sha = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:12]
+    return f"qfh-evo-evaluator/{qfr_ver}+{src_sha}"
+
+
 class IndependentEvaluator:
     """Pull-only deterministic evaluator completely isolated from research agents."""
 
@@ -111,6 +120,9 @@ class IndependentEvaluator:
         if self.snapshot.manifest.zone != "full":
             raise ValueError("IndependentEvaluator requires a full-zone snapshot")
         self.protocol = protocol
+        self.protocol_version = str(protocol["version"])
+        self.protocol_sha256 = hashlib.sha256(canonical_json(protocol).encode("utf-8")).hexdigest()
+        self.evaluator_code_version = compute_evaluator_code_version()
         self.epoch = epoch
         self.outbox_dir = outbox_dir
         self.feedback_dir = feedback_dir
@@ -137,11 +149,23 @@ class IndependentEvaluator:
                 "candidate_id TEXT UNIQUE NOT NULL, "
                 "ast_hash TEXT NOT NULL, "
                 "canonical_expression TEXT NOT NULL, "
+                "protocol_id TEXT NOT NULL DEFAULT '', "
+                "protocol_version TEXT NOT NULL DEFAULT '', "
+                "evaluator_code_version TEXT NOT NULL DEFAULT '', "
                 "tier TEXT NOT NULL, "
                 "reason_codes_json TEXT NOT NULL, "
                 "diagnostic_flags_json TEXT NOT NULL, "
                 "owner_evidence_sha256 TEXT NOT NULL)"
             )
+            for col, ddl in (
+                ("protocol_id", "TEXT NOT NULL DEFAULT ''"),
+                ("protocol_version", "TEXT NOT NULL DEFAULT ''"),
+                ("evaluator_code_version", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                try:
+                    db.execute(f"ALTER TABLE trial_ledger ADD COLUMN {col} {ddl}")
+                except sqlite3.OperationalError:
+                    pass
             db.execute(
                 "CREATE TRIGGER IF NOT EXISTS trial_ledger_no_update "
                 "BEFORE UPDATE ON trial_ledger "
@@ -333,6 +357,9 @@ class IndependentEvaluator:
             "candidate_id": cid,
             "ast_hash": manifest["ast_hash"],
             "protocol_id": self.protocol["protocol_id"],
+            "protocol_version": self.protocol_version,
+            "protocol_sha256": self.protocol_sha256,
+            "evaluator_code_version": self.evaluator_code_version,
             "full_snapshot_id": self.snapshot.snapshot_id,
             "evaluated_at": now,
             "tier": tier,
@@ -349,13 +376,17 @@ class IndependentEvaluator:
         with self._db() as db:
             db.execute(
                 "INSERT INTO trial_ledger (evaluated_at, candidate_id, ast_hash, "
-                "canonical_expression, tier, reason_codes_json, diagnostic_flags_json, "
-                "owner_evidence_sha256) VALUES (?,?,?,?,?,?,?,?)",
+                "canonical_expression, protocol_id, protocol_version, evaluator_code_version, "
+                "tier, reason_codes_json, diagnostic_flags_json, "
+                "owner_evidence_sha256) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     now,
                     cid,
                     manifest["ast_hash"],
                     expr,
+                    self.protocol["protocol_id"],
+                    self.protocol_version,
+                    self.evaluator_code_version,
                     tier,
                     json.dumps(reasons),
                     json.dumps(flags),
@@ -370,6 +401,8 @@ class IndependentEvaluator:
             "candidate_id": cid,
             "ast_hash": manifest["ast_hash"],
             "protocol_id": self.protocol["protocol_id"],
+            "protocol_version": self.protocol_version,
+            "evaluator_code_version": self.evaluator_code_version,
             "full_snapshot_id": self.snapshot.snapshot_id,
             "evaluated_at": now,
             "tier": tier,

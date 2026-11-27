@@ -283,12 +283,16 @@ def test_daemon_archive_evaluator_e2e_and_w3_zero_leak_invariant(tmp_path: Path)
             "candidate_id",
             "ast_hash",
             "protocol_id",
+            "protocol_version",
+            "evaluator_code_version",
             "full_snapshot_id",
             "evaluated_at",
             "tier",
             "reason_codes",
             "diagnostic_flags",
         }
+        assert rep1["protocol_version"] == str(full_proto["version"])
+        assert rep1["evaluator_code_version"].startswith("qfh-evo-evaluator/")
 
         # STRICT W3 ZERO-LEAK AUDIT (Invariant 6):
         # Perturb ALL W3 holdout prices drastically in a second full snapshot and re-evaluate!
@@ -328,6 +332,9 @@ def test_daemon_archive_evaluator_e2e_and_w3_zero_leak_invariant(tmp_path: Path)
         # While Owner-only private W3 records capture the difference!
         own1 = json.loads((tmp_path / f"eval_private_1/owner_evidence/{cid}.json").read_text())
         own2 = json.loads((tmp_path / f"eval_private_2/owner_evidence/{cid}.json").read_text())
+        assert own1["protocol_version"] == str(full_proto["version"])
+        assert own1["evaluator_code_version"] == rep1["evaluator_code_version"]
+        assert len(own1["protocol_sha256"]) == 64
         assert (
             own1["windows"]["W3_HOLDOUT_OWNER_ONLY"]["factor"]["rankic_mean"]
             != own2["windows"]["W3_HOLDOUT_OWNER_ONLY"]["factor"]["rankic_mean"]
