@@ -201,9 +201,14 @@ def write_dsh_evo_patch(
     used_models = sorted({r["model"] for r in prof.values()})
 
     by_dsh_provider: dict[str, list[dict[str, Any]]] = {}
+    needs_deepseek_official = any(
+        models_cfg[m_id]["dsh_provider_id"] == "deepseek-official" for m_id in used_models
+    )
     for m_id in used_models:
         mspec = models_cfg[m_id]
         pid = mspec["dsh_provider_id"]
+        if pid == "deepseek-official":
+            continue
         entry: dict[str, Any] = {
             "id": m_id,
             "name": f"{m_id} · Stage A Guarded",
@@ -260,7 +265,6 @@ def write_dsh_evo_patch(
             "session-log-deepseek",
             "plugin-package-inventory-deepseek",
             "session-telemetry-otel",
-            "llm-deepseek",
             "llm-deepseek-account",
             "tool-working-directory",
             "tool-bash",
@@ -293,11 +297,16 @@ def write_dsh_evo_patch(
 
     patch_doc.extend(
         [
-            {
-                "id": "llm-pi-ai",
-                "disabled": False,
-                "config": {"providers": providers_block},
-            },
+            {"id": "llm-deepseek", "disabled": not needs_deepseek_official},
+            (
+                {
+                    "id": "llm-pi-ai",
+                    "disabled": False,
+                    "config": {"providers": providers_block},
+                }
+                if providers_block
+                else {"id": "llm-pi-ai", "disabled": True}
+            ),
             {
                 "id": "agent-default-model",
                 "config": {
@@ -461,7 +470,6 @@ def run_evolution_campaign(
         if http_client_factory is not None
         else load_credentials(private_dir)
     )
-    ensure_dsh_credential_store(dsh_home, creds)
     dsh_bin = Path(sys.executable).with_name("dsh")
     install_dsh_plugin(dsh_bin, dsh_home, profile="sdk")
 
@@ -479,6 +487,13 @@ def run_evolution_campaign(
             http_client_factory=http_client_factory,
         ) as guard,
     ):
+        ensure_dsh_credential_store(
+            dsh_home,
+            {
+                "ZAI_CODING_CN_API_KEY": creds.get("ZAI_CODING_CN_API_KEY", ""),
+                "DEEPSEEK_API_KEY": guard.local_key,
+            },
+        )
         patch_file = camp_root / "evo-sdk.patch.yml"
         routing = write_dsh_evo_patch(
             patch_file,
@@ -524,11 +539,15 @@ def run_evolution_campaign(
                 model=orch["model"],
                 max_tokens=int(orch["max_tokens"]),
                 reasoning_effort=orch["effective_effort"] or None,
+                base_url=guard.anthropic_base_url,
+                api_key=guard.local_key,
                 env={
                     "PATH": _toolchain_path(),
                     "DSH_TELEMETRY_MODE": "DISABLED",
                     "OTEL_SDK_DISABLED": "true",
                     "DSH_PRIMARY_RUNTIME": "",
+                    "ANTHROPIC_API_KEY": "",
+                    "OPENAI_API_KEY": "",
                 },
                 request_timeout_seconds=600.0,
                 shutdown_timeout_seconds=15.0,

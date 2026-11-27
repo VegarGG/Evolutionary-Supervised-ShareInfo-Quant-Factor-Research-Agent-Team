@@ -7,9 +7,9 @@ DSH owns sessions, model/tool loops, subagent spawning and native Agent Teams.
 `qfh_evo` (`harness/src/qfh_evo/`) provides a warm loopback Research Daemon,
 protocol-locked Bounded `W0` Workbench (`validate_dsl` + `evaluate_w0_bounded`),
 MAP-Elites ShareInfo Evolutionary Archive, heterogeneous multi-model routing
-(`GLM-5.4` Orchestrator/Critic + `GLM-5.3-Flash` Factor Workers, with `DeepSeek`
-`deepseek-reasoner` / `deepseek-chat` profiles built in), and an independent
-pull-only `W1/W2/W3` evaluator releasing enum verdicts only.
+(`GLM-5.4` Orchestrator/Critic + `GLM-5.3-Flash` or `deepseek-flash` Factor
+Workers, with `deepseek-v4-pro` / `deepseek-flash` profiles built in), and an
+independent pull-only `W1/W2/W3` evaluator releasing enum verdicts only.
 
 See the [Stage A Evolutionary Architecture & Live Campaign Report](docs/harness/STAGE_A_EVOLUTION_2026-11-26.md)
 for full design details, cached dataset SHA-256 digests (`csi300_s1` 30-stock
@@ -18,19 +18,27 @@ CSI300 subset and `cn_etf_e1` 20-ETF Chinese industry universe, plus
 accounting:
 
 - **Offline checks**: 62 harness unit tests, 714 core/ingest/metric/workbench
-  tests, and a 2-generation native DSH SDK smoke test (`evo_offline_smoke.py`)
+  tests, and a dual-profile 2-generation native DSH SDK smoke test
+  (`evo_offline_smoke.py` covering `glm_hetero` and `deepseek_glm_hybrid`)
   pass with zero network access.
-- **Live multi-generation evolutionary runs**: 203 of 204 live requests settled
-  cleanly across `stage-a-canary-s1`, `stage-a-csi300-s1-3gen` (3 generations on
-  30 CSI300 stocks, `72.29%` cache hit rate, evolving `cand_0006`
-  `Rank((-Mean((($high-$low)/$close),20)))` to **`w1_pass`** out-of-sample), and
-  `stage-a-etf-e1-3gen` / `stage-a-etf-e1-3gen-v2` (3 generations on 20 Chinese
-  industry ETFs including two-parent `crossover` candidates and out-of-sample
-  regime-shift filtering).
-- **Cumulative shared ledger (`.qfh-private/campaign/spend.sqlite3`)**: **742**
-  recorded calls (`0` pending), **118.849826 CNY** accounted, **14.633400 CNY**
-  reserved, and **66.516774 CNY** unreserved under the unchanged **200.00 CNY**
-  ceiling (**16.647489 CNY** used/reserved of the **50.00 CNY** Stage A sublimit).
+- **Live multi-generation evolutionary runs**:
+  - **`glm_hetero` (`GLM-5.4` + `GLM-5.3-Flash`)**: 203 of 204 live requests
+    settled cleanly across `stage-a-canary-s1`, `stage-a-csi300-s1-3gen` (3
+    generations on 30 CSI300 stocks, `72.29%` cache hit rate, evolving
+    `cand_0006` `Rank((-Mean((($high-$low)/$close),20)))` to **`w1_pass`**
+    out-of-sample), and `stage-a-etf-e1-3gen` / `stage-a-etf-e1-3gen-v2`.
+  - **`deepseek_glm_hybrid` (`GLM-5.4` + `deepseek-flash`)**: 186 of 186 live
+    requests settled (plus 1 clean ¥0 `HTTP_500` pre-HTTP abort recovery)
+    across `stage-a-hybrid-canary-s1` (`24` calls, ¥1.47 CNY),
+    `stage-a-csi300-s1-dsflash-3gen` (`75` calls, `78.41%` cache hit rate,
+    ¥6.17 CNY conservative), and `stage-a-etf-e1-dsflash-3gen` (`87` calls,
+    `79.50%` cache hit rate, ¥7.80 CNY conservative). Verified live DeepSeek API
+    balance delta across all 3 hybrid campaigns was **¥1.44 CNY** (`71.77` →
+    `70.33 CNY`).
+- **Cumulative shared ledger (`.qfh-private/campaign/spend.sqlite3`)**: **928**
+  recorded calls (`0` pending), **134.290180 CNY** accounted, **14.633400 CNY**
+  reserved, and **51.076420 CNY** unreserved under the unchanged **200.00 CNY**
+  ceiling (**32.087843 CNY** used/reserved of the **50.00 CNY** Stage A sublimit).
 
 Earlier pre-overhaul prose-equivalence trials are archived at tag
 `archive/formula-matrix-paused-2026-11-26` (`harness/archive/`). The

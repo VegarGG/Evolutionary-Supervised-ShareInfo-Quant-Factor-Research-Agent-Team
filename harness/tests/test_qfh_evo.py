@@ -373,6 +373,53 @@ def test_multi_route_guard_pre_http_timeout_recovery_and_sublimit(tmp_path: Path
             raise httpx.ConnectTimeout("simulated transient TCP timeout")
         req_body = json.loads(request.content)
         model = req_body["model"]
+        if "/anthropic/" in str(request.url):
+            events = [
+                {
+                    "type": "message_start",
+                    "message": {
+                        "id": "msg-1",
+                        "type": "message",
+                        "role": "assistant",
+                        "model": model,
+                        "content": [],
+                        "usage": {
+                            "input_tokens": 400,
+                            "cache_read_input_tokens": 600,
+                            "cache_creation_input_tokens": 0,
+                            "output_tokens": 0,
+                        },
+                    },
+                },
+                {
+                    "type": "content_block_start",
+                    "index": 0,
+                    "content_block": {"type": "text", "text": ""},
+                },
+                {
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": {"type": "text_delta", "text": "ok"},
+                },
+                {"type": "content_block_stop", "index": 0},
+                {
+                    "type": "message_delta",
+                    "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                    "usage": {"output_tokens": 200},
+                },
+                {"type": "message_stop"},
+            ]
+            sse_lines = []
+            for ev in events:
+                sse_lines.append("event: " + ev["type"])
+                sse_lines.append("data: " + json.dumps(ev))
+                sse_lines.append("")
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=("\n".join(sse_lines)).encode("utf-8"),
+            )
+
         sse_lines = [
             "data: "
             + json.dumps(
@@ -410,7 +457,7 @@ def test_multi_route_guard_pre_http_timeout_recovery_and_sublimit(tmp_path: Path
     proxy = MultiRouteGuardProxy(
         ledger=evo_ledger,
         wire_dir=tmp_path / "wire",
-        allowed_models={"glm-5.4", "glm-5.3-flash", "deepseek-reasoner"},
+        allowed_models={"glm-5.4", "glm-5.3-flash", "deepseek-flash"},
         allowed_tools={"archive_status"},
         credentials={"ZAI_CODING_CN_API_KEY": "fake-glm-key", "DEEPSEEK_API_KEY": "fake-ds-key"},
         http_client_factory=lambda: httpx.Client(transport=httpx.MockTransport(transport_handler)),
@@ -438,15 +485,17 @@ def test_multi_route_guard_pre_http_timeout_recovery_and_sublimit(tmp_path: Path
         )
         assert st_fl == 200
 
-        # 3. DeepSeek Reasoner route also works seamlessly!
-        st_ds, _ = proxy.dispatch_inprocess(
+        # 3. DeepSeek Flash (Anthropic Messages transport) also routes & settles cleanly!
+        st_ds, body_ds = proxy.dispatch_inprocess(
             json.dumps(
-                {"model": "deepseek-reasoner", "messages": [{"role": "user", "content": "review"}]}
+                {"model": "deepseek-flash", "messages": [{"role": "user", "content": "mutate"}]}
             ).encode(),
             relay_key=proxy.local_key,
-            session_id="critic-1",
+            session_id="worker-2",
+            path="/anthropic/v1/messages",
         )
         assert st_ds == 200
+        assert b"message_stop" in body_ds
 
         # 4. Unauthorized model is refused cleanly with 409 and 0 charge!
         st_bad, _ = proxy.dispatch_inprocess(
@@ -460,7 +509,7 @@ def test_multi_route_guard_pre_http_timeout_recovery_and_sublimit(tmp_path: Path
 
     summary = evo_ledger.stage_a_spend_summary()
     assert summary["campaign_calls"] == 3
-    assert set(summary["by_model"].keys()) == {"glm-5.4", "glm-5.3-flash", "deepseek-reasoner"}
+    assert set(summary["by_model"].keys()) == {"glm-5.4", "glm-5.3-flash", "deepseek-flash"}
     assert summary["campaign_cache_hit_rate"] == pytest.approx(0.6)
 
 

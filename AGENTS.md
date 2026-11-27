@@ -18,12 +18,18 @@ QFR specifications. Preserve them and their evidence. Decision log: docs/decisio
      20-sector free public Chinese ETF cache) plus `RiceQuantEtfConnector` and
      `IfindEtfConnector` for live exit-gate/deployment use.
   3. Heterogeneous DSH role routing (`configs/evo/roles.yaml`): `glm_hetero`
-     default (`glm-5.4` Orchestrator & Critic + `glm-5.3-flash` Workers) with
-     `deepseek_glm_hybrid` and `deepseek_hetero` built in for later switch/mix.
-  4. Completed offline smoke and four live Stage A runs (`203/204` settled, `1`
-     preserved `unknown` stream reset, `16.647489 CNY` of `50.00 CNY` used).
-     Current shared ledger (`742` rows, `0` pending): `118.849826 CNY` accounted,
-     `14.633400 CNY` reserved, `66.516774 CNY` unreserved. Full evidence in
+     default (`glm-5.4` Orchestrator & Critic + `glm-5.3-flash` Workers) plus
+     dual-transport `deepseek_glm_hybrid` (`glm-5.4` Orchestrator & Critic +
+     `deepseek-flash` Workers over Anthropic Messages) and `deepseek_hetero`
+     (`deepseek-v4-pro` + `deepseek-flash`).
+  4. Completed dual-profile offline smoke (`glm_hetero` +
+     `deepseek_glm_hybrid`) and seven live Stage A runs (`388/390` settled, `1`
+     clean `HTTP_500` pre-HTTP abort at ¥0, `1` preserved `unknown` stream
+     reset; `32.087843 CNY` used/reserved of `50.00 CNY`). Verified live DeepSeek
+     API balance delta for all three `deepseek_glm_hybrid` runs (`186` calls):
+     `1.44 CNY` (`71.77 -> 70.33 CNY`). Current shared ledger (`928` rows, `0`
+     pending): `134.290180 CNY` accounted, `14.633400 CNY` reserved,
+     `51.076420 CNY` unreserved. Full `glm_hetero` evidence in
      `docs/harness/STAGE_A_EVOLUTION_2026-11-26.md`. Do not run further paid
      campaigns without explicit owner direction.
 - **Owner paused prior formula-matrix trials** on November 26 at 21:27 New York.

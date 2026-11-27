@@ -25,7 +25,7 @@ export async function guardNativeModels(ctx, config) {
     const raw = next()
     if (fiber.entry?.options.id !== 'llm-pi-ai') return raw
     const profiles = raw?.providers
-    if (!profiles) throw new Error('Research guard: llm-pi-ai providers missing')
+    if (!profiles || Object.keys(profiles).length === 0) return raw
     for (const [pid, profile] of Object.entries(profiles)) {
       if (!allowedProviders.has(pid)) {
         throw new Error(`Research guard: unauthorized provider ${pid}`)

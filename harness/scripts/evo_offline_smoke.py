@@ -19,45 +19,66 @@ from qfh_evo.runner import run_evolution_campaign
 
 
 class ScriptedHeteroLLM:
-    """Simulates GLM-5.4 (Orchestrator + Critic) and GLM-5.3-Flash (Workers) over SSE."""
+    """Simulates GLM-5.4 (Orchestrator + Critic) and Flash Workers across GLM & DeepSeek."""
 
-    def __init__(self) -> None:
-        self.turns_by_session: dict[str, int] = {}
-        self.worker_counter = 0
+    def __init__(self, expected_worker_model: str = "glm-5.3-flash") -> None:
+        self.expected_worker_model = expected_worker_model
         self.models_seen: set[str] = set()
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         model = body["model"]
         self.models_seen.add(model)
+        is_anthropic = "/anthropic" in str(request.url) or "anthropic-version" in request.headers
         messages = body["messages"]
-        tools = {t["function"]["name"] for t in (body.get("tools") or [])}
 
-        # Extract text across both str and block-list OpenAI message content shapes
+        if is_anthropic:
+            tools = {t["name"] for t in (body.get("tools") or [])}
+        else:
+            tools = {t["function"]["name"] for t in (body.get("tools") or [])}
+
+        # Extract full prompt text across OpenAI messages & Anthropic top-level system + blocks
         chunks: list[str] = []
+        sys_block = body.get("system")
+        if isinstance(sys_block, str):
+            chunks.append(sys_block)
+        elif isinstance(sys_block, list):
+            for part in sys_block:
+                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                    chunks.append(part["text"])
+
+        tool_result_texts: list[str] = []
         for m in messages:
             c = m.get("content")
+            if m.get("role") == "tool":
+                tool_result_texts.append(self._extract_text(c))
             if isinstance(c, str):
                 chunks.append(c)
             elif isinstance(c, list):
                 for part in c:
-                    if isinstance(part, dict) and isinstance(part.get("text"), str):
+                    if not isinstance(part, dict):
+                        continue
+                    if isinstance(part.get("text"), str):
                         chunks.append(part["text"])
+                    if part.get("type") == "tool_result":
+                        tr_txt = self._extract_text(part.get("content", ""))
+                        tool_result_texts.append(tr_txt)
+                        chunks.append(tr_txt)
+
         full_text = "\n".join(chunks)
-        tool_msgs = [m for m in messages if m.get("role") == "tool"]
-        n_tool_turns = len(tool_msgs)
+        n_tool_turns = len(tool_result_texts)
 
         if "ROLE: CRITIC." in full_text:
-            # Critic subagent (must be glm-5.4!)
             assert model == "glm-5.4", f"Expected critic on glm-5.4, got {model}"
             if n_tool_turns == 0:
-                return self._sse(model, tool_call=("archive_status", {}))
+                return self._respond(is_anthropic, model, tool_call=("archive_status", {}))
             if n_tool_turns == 1:
-                st = json.loads(self._msg_text(tool_msgs[-1]))
+                st = json.loads(tool_result_texts[-1])
                 pending = st["frontier"]["pending_critic_candidates"]
                 if pending:
                     cid = pending[0]["candidate_id"]
-                    return self._sse(
+                    return self._respond(
+                        is_anthropic,
                         model,
                         tool_call=(
                             "submit_critic_review",
@@ -70,15 +91,17 @@ class ScriptedHeteroLLM:
                             },
                         ),
                     )
-            return self._sse(model, text="Critic review completed.")
+            return self._respond(is_anthropic, model, text="Critic review completed.")
 
         if "ROLE: FACTOR_WORKER." in full_text:
-            # Factor Worker subagent (must be glm-5.3-flash!)
-            assert model == "glm-5.3-flash", f"Expected factor_worker on glm-5.3-flash, got {model}"
+            assert model == self.expected_worker_model, (
+                f"Expected factor_worker on {self.expected_worker_model}, got {model}"
+            )
             is_gen2_worker = '"generation": 2' in full_text
             expr = "Rank(EMA(-Pct($close, 5), 5))" if is_gen2_worker else "Rank(-Pct($close, 5))"
             if n_tool_turns == 0:
-                return self._sse(
+                return self._respond(
+                    is_anthropic,
                     model,
                     tool_call=(
                         "validate_dsl",
@@ -89,7 +112,7 @@ class ScriptedHeteroLLM:
                 args = {"expression": expr, "expected_sign": 1, "horizon_days": 5}
                 if is_gen2_worker:
                     args["parent_id"] = "cand_0001"
-                return self._sse(model, tool_call=("evaluate_w0_bounded", args))
+                return self._respond(is_anthropic, model, tool_call=("evaluate_w0_bounded", args))
             if n_tool_turns == 2:
                 sub_args = {
                     "expression": expr,
@@ -106,8 +129,8 @@ class ScriptedHeteroLLM:
                     sub_args["change_summary"] = (
                         "Wrapped 5-day return with EMA(..., 5) to reduce turnover."
                     )
-                return self._sse(model, tool_call=("submit_candidate", sub_args))
-            return self._sse(model, text="Submitted verified candidate.")
+                return self._respond(is_anthropic, model, tool_call=("submit_candidate", sub_args))
+            return self._respond(is_anthropic, model, text="Submitted verified candidate.")
 
         # Root Orchestrator (must be glm-5.4 and have spawn_evo_worker!)
         assert "spawn_evo_worker" in tools, f"Missing evo tools on wire: {sorted(tools)}"
@@ -140,19 +163,18 @@ class ScriptedHeteroLLM:
         elif (not is_gen2 and n_tool_turns == 4) or (is_gen2 and n_tool_turns == 5):
             call = ("archive_status", {})
         elif (not is_gen2 and n_tool_turns == 5) or (is_gen2 and n_tool_turns == 6):
-            last_status = json.loads(self._msg_text(tool_msgs[-1]))
+            last_status = json.loads(tool_result_texts[-1])
             cids = last_status["frontier"]["approved_unpublished_ids"]
             call = (
                 "publish_generation_survivors",
                 {"candidate_ids": cids, "complete_generation": True},
             )
         else:
-            return self._sse(model, text="Generation completed cleanly.")
-        return self._sse(model, tool_call=call)
+            return self._respond(is_anthropic, model, text="Generation completed cleanly.")
+        return self._respond(is_anthropic, model, tool_call=call)
 
     @staticmethod
-    def _msg_text(msg: dict) -> str:
-        c = msg.get("content", "")
+    def _extract_text(c: object) -> str:
         if isinstance(c, str):
             return c
         if isinstance(c, list):
@@ -162,6 +184,110 @@ class ScriptedHeteroLLM:
                 if isinstance(p, dict) and isinstance(p.get("text"), str)
             )
         return str(c)
+
+    @classmethod
+    def _respond(
+        cls,
+        is_anthropic: bool,
+        model: str,
+        *,
+        text: str | None = None,
+        tool_call: tuple[str, dict] | None = None,
+    ) -> httpx.Response:
+        if is_anthropic:
+            return cls._anthropic_sse(model, text=text, tool_call=tool_call)
+        return cls._sse(model, text=text, tool_call=tool_call)
+
+    @staticmethod
+    def _anthropic_sse(
+        model: str,
+        *,
+        text: str | None = None,
+        tool_call: tuple[str, dict] | None = None,
+    ) -> httpx.Response:
+        usage = {
+            "input_tokens": 256,
+            "cache_read_input_tokens": 256,
+            "cache_creation_input_tokens": 0,
+            "output_tokens": 0,
+        }
+        events: list[dict] = [
+            {
+                "type": "message_start",
+                "message": {
+                    "id": "smoke-ant-1",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": model,
+                    "content": [],
+                    "stop_reason": None,
+                    "stop_sequence": None,
+                    "usage": usage,
+                },
+            }
+        ]
+        if tool_call is not None:
+            tname, targs = tool_call
+            events.extend(
+                [
+                    {
+                        "type": "content_block_start",
+                        "index": 0,
+                        "content_block": {
+                            "type": "tool_use",
+                            "id": f"toolu_{tname}",
+                            "name": tname,
+                            "input": {},
+                        },
+                    },
+                    {
+                        "type": "content_block_delta",
+                        "index": 0,
+                        "delta": {
+                            "type": "input_json_delta",
+                            "partial_json": json.dumps(targs),
+                        },
+                    },
+                    {"type": "content_block_stop", "index": 0},
+                    {
+                        "type": "message_delta",
+                        "delta": {"stop_reason": "tool_use", "stop_sequence": None},
+                        "usage": {"output_tokens": 64},
+                    },
+                ]
+            )
+        else:
+            events.extend(
+                [
+                    {
+                        "type": "content_block_start",
+                        "index": 0,
+                        "content_block": {"type": "text", "text": ""},
+                    },
+                    {
+                        "type": "content_block_delta",
+                        "index": 0,
+                        "delta": {"type": "text_delta", "text": text or "ok"},
+                    },
+                    {"type": "content_block_stop", "index": 0},
+                    {
+                        "type": "message_delta",
+                        "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                        "usage": {"output_tokens": 64},
+                    },
+                ]
+            )
+        events.append({"type": "message_stop"})
+        lines: list[str] = []
+        for ev in events:
+            lines.append("event: " + ev["type"])
+            lines.append("data: " + json.dumps(ev))
+            lines.append("")
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=("\n".join(lines)).encode("utf-8"),
+        )
 
     @staticmethod
     def _sse(
@@ -257,44 +383,47 @@ def main() -> None:
             max_requests_per_step=20,
         )
         synthetic_ledger = Ledger(tmp_dir / "synthetic-spend.sqlite3", policy)
-        scripted = ScriptedHeteroLLM()
-
-        summary = run_evolution_campaign(
-            private_dir=tmp_dir,
-            dataset_key="csi300_s1",
-            campaign_id="offline-smoke-2gen",
-            generations=2,
-            profile_name="glm_hetero",
-            sublimit_cny=5.0,
-            http_client_factory=lambda: httpx.Client(
-                transport=httpx.MockTransport(scripted.handler)
-            ),
-            ledger_override=synthetic_ledger,
-        )
-        if scripted.models_seen != {"glm-5.4", "glm-5.3-flash"} or (
-            summary["final_frontier"]["total_candidates"] != 2
+        results = {}
+        for profile_name, worker_model, camp_id in (
+            ("glm_hetero", "glm-5.3-flash", "offline-smoke-glm"),
+            ("deepseek_glm_hybrid", "deepseek-flash", "offline-smoke-hybrid"),
         ):
-            diag = json.dumps(
-                {
-                    "models_seen": sorted(scripted.models_seen),
-                    "generations": summary["generations"],
-                    "frontier": summary["final_frontier"],
-                },
-                indent=2,
+            scripted = ScriptedHeteroLLM(expected_worker_model=worker_model)
+            summary = run_evolution_campaign(
+                private_dir=tmp_dir,
+                dataset_key="csi300_s1",
+                campaign_id=camp_id,
+                generations=2,
+                profile_name=profile_name,
+                sublimit_cny=5.0,
+                http_client_factory=lambda s=scripted: httpx.Client(
+                    transport=httpx.MockTransport(s.handler)
+                ),
+                ledger_override=synthetic_ledger,
             )
-            raise AssertionError(f"Smoke validation mismatch:\n{diag}")
+            expected_models = {"glm-5.4", worker_model}
+            if scripted.models_seen != expected_models or (
+                summary["final_frontier"]["total_candidates"] != 2
+            ):
+                diag = json.dumps(
+                    {
+                        "profile": profile_name,
+                        "models_seen": sorted(scripted.models_seen),
+                        "generations": summary["generations"],
+                        "frontier": summary["final_frontier"],
+                    },
+                    indent=2,
+                )
+                raise AssertionError(f"Smoke validation mismatch ({profile_name}):\n{diag}")
+            results[profile_name] = {
+                "models_verified": sorted(scripted.models_seen),
+                "generations": len(summary["generations"]),
+                "candidates_evolved": summary["final_frontier"]["total_candidates"],
+                "tier_counts": summary["final_frontier"]["tier_counts"],
+                "synthetic_calls": summary["spend"]["campaign_calls"],
+            }
         print(
-            json.dumps(
-                {
-                    "status": "OFFLINE_NATIVE_DSH_SMOKE_PASSED",
-                    "models_verified": sorted(scripted.models_seen),
-                    "generations": len(summary["generations"]),
-                    "candidates_evolved": summary["final_frontier"]["total_candidates"],
-                    "tier_counts": summary["final_frontier"]["tier_counts"],
-                    "synthetic_calls": summary["spend"]["campaign_calls"],
-                },
-                indent=2,
-            )
+            json.dumps({"status": "OFFLINE_NATIVE_DSH_SMOKE_PASSED", "profiles": results}, indent=2)
         )
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)

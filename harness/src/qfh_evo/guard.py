@@ -76,7 +76,9 @@ class StageASpendLedger:
         )
         campaign_settled = sum(c["charged"] or 0 for c in own_calls)
         in_tok = sum(
-            (c["usage"] or {}).get("input_uncached", 0) + (c["usage"] or {}).get("input_cached", 0)
+            (c["usage"] or {}).get("input_uncached", 0)
+            + (c["usage"] or {}).get("input_cached", 0)
+            + (c["usage"] or {}).get("input_cache_write", 0)
             for c in own_calls
             if c["usage"]
         )
@@ -96,6 +98,7 @@ class StageASpendLedger:
                 entry["tokens"] += (
                     c["usage"].get("input_uncached", 0)
                     + c["usage"].get("input_cached", 0)
+                    + c["usage"].get("input_cache_write", 0)
                     + c["usage"].get("output", 0)
                 )
             entry["micro_cny"] += c["charged"] or 0
@@ -248,8 +251,36 @@ def parse_sse_chat_usage(events: list[dict[str, Any]]) -> Usage:
     )
 
 
+def parse_anthropic_sse_usage(events: list[dict[str, Any]]) -> Usage:
+    """Extract usage counters from an Anthropic Messages SSE stream (e.g. DeepSeek Anthropic)."""
+    usage: dict[str, Any] = {}
+    complete = False
+    final = False
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        etype = event.get("type")
+        if etype == "message_start" and isinstance(event.get("message"), dict):
+            usage.update(event["message"].get("usage") or {})
+        elif etype == "message_delta" and isinstance(event.get("usage"), dict):
+            usage.update(event["usage"])
+            final = "output_tokens" in event["usage"]
+        elif etype == "message_stop":
+            complete = True
+        if usage.get("server_tool_use"):
+            raise ValueError("unexpected separately charged server tool")
+    if not (complete and final):
+        raise ValueError("incomplete Anthropic SSE stream")
+    return Usage(
+        input_uncached=int(usage.get("input_tokens", 0)),
+        input_cached=int(usage.get("cache_read_input_tokens", 0)),
+        input_cache_write=int(usage.get("cache_creation_input_tokens", 0)),
+        output=int(usage.get("output_tokens", 0)),
+    )
+
+
 class MultiRouteGuardProxy:
-    """Loopback OpenAI-compatible Chat Completions guard supporting GLM + DeepSeek roles."""
+    """Loopback guard supporting OpenAI Chat Completions (GLM) and Anthropic Messages (DeepSeek)."""
 
     def __init__(
         self,
@@ -286,16 +317,24 @@ class MultiRouteGuardProxy:
 
             def do_POST(self) -> None:
                 self.close_connection = True
-                if self.path not in ("/v1/chat/completions", "/chat/completions"):
+                if self.path not in (
+                    "/v1/chat/completions",
+                    "/chat/completions",
+                    "/anthropic/v1/messages",
+                    "/anthropic/messages",
+                    "/v1/messages",
+                ):
                     self.send_error(404)
                     return
 
                 relay_hdr = self.headers.get("x-qfh-relay-key", "")
+                api_key_hdr = self.headers.get("x-api-key", "")
                 auth_hdr = self.headers.get("Authorization", "")
                 bearer = auth_hdr[7:].strip() if auth_hdr.startswith("Bearer ") else ""
-                if not (
-                    secrets.compare_digest(relay_hdr, proxy.local_key)
-                    or secrets.compare_digest(bearer, proxy.local_key)
+                if not any(
+                    secrets.compare_digest(tok, proxy.local_key)
+                    for tok in (relay_hdr, api_key_hdr, bearer)
+                    if tok
                 ):
                     self._json_error(401, "invalid local relay credential")
                     return
@@ -306,7 +345,11 @@ class MultiRouteGuardProxy:
                     return
 
                 raw = self.rfile.read(length)
-                session_id = self.headers.get("x-qfh-session-id", "root")
+                session_id = (
+                    self.headers.get("x-qfh-session-id")
+                    or self.headers.get("x-deepseek-harness-session-id")
+                    or "root"
+                )
                 request_id: str | None = None
                 response_started = False
                 model = "unknown"
@@ -316,16 +359,28 @@ class MultiRouteGuardProxy:
                     model = str(body.get("model", ""))
                     if model not in proxy.allowed_models:
                         raise BudgetRefused(f"model {model!r} is not enabled in active profile")
+                    spec = proxy.ledger.models[model]
+                    is_anthropic = (
+                        self.path
+                        in ("/anthropic/v1/messages", "/anthropic/messages", "/v1/messages")
+                        or spec.get("transport") == "anthropic-messages"
+                    )
                     if body.get("stream") is not True:
                         body["stream"] = True
-                    body["stream_options"] = {"include_usage": True}
 
-                    for tool in body.get("tools") or []:
-                        tname = (tool.get("function") or {}).get("name")
-                        if tool.get("type") != "function" or tname not in proxy.allowed_tools:
-                            raise BudgetRefused(f"unapproved tool in wire request: {tname}")
+                    if is_anthropic:
+                        for tool in body.get("tools") or []:
+                            if "type" in tool or tool.get("name") not in proxy.allowed_tools:
+                                raise BudgetRefused(
+                                    f"unapproved tool in Anthropic request: {tool.get('name')}"
+                                )
+                    else:
+                        body["stream_options"] = {"include_usage": True}
+                        for tool in body.get("tools") or []:
+                            tname = (tool.get("function") or {}).get("name")
+                            if tool.get("type") != "function" or tname not in proxy.allowed_tools:
+                                raise BudgetRefused(f"unapproved tool in wire request: {tname}")
 
-                    spec = proxy.ledger.models[model]
                     max_tok = int(
                         body.get("max_tokens")
                         or body.get("max_completion_tokens")
@@ -336,7 +391,9 @@ class MultiRouteGuardProxy:
 
                     cred_ref = spec["credential_ref"]
                     upstream_key = proxy.credentials.get(cred_ref) or (
-                        bearer if bearer and bearer != proxy.local_key else ""
+                        bearer
+                        if bearer and bearer != proxy.local_key
+                        else (api_key_hdr if api_key_hdr and api_key_hdr != proxy.local_key else "")
                     )
                     if not upstream_key:
                         raise BudgetRefused(f"missing credential for {cred_ref}")
@@ -351,6 +408,21 @@ class MultiRouteGuardProxy:
                     (call_dir / "request.json").write_bytes(forward_raw)
 
                     upstream_url = spec["upstream_url"]
+                    upstream_headers = (
+                        {
+                            "x-api-key": upstream_key,
+                            "content-type": "application/json",
+                            "anthropic-version": "2023-06-01",
+                            "user-agent": "qfh-evo/0.2",
+                            "x-deepseek-harness-session-id": session_id,
+                        }
+                        if is_anthropic
+                        else {
+                            "Authorization": f"Bearer {upstream_key}",
+                            "Content-Type": "application/json",
+                            "User-Agent": "qfh-evo/0.2",
+                        }
+                    )
                     events: list[dict[str, Any]] = []
                     done_line: str | None = None
                     peer_ok = True
@@ -367,11 +439,7 @@ class MultiRouteGuardProxy:
                                     "POST",
                                     upstream_url,
                                     content=forward_raw,
-                                    headers={
-                                        "Authorization": f"Bearer {upstream_key}",
-                                        "Content-Type": "application/json",
-                                        "User-Agent": "qfh-evo/0.2",
-                                    },
+                                    headers=upstream_headers,
                                 ) as resp:
                                     last_conn_err = None
                                     (call_dir / "http.json").write_text(
@@ -379,6 +447,9 @@ class MultiRouteGuardProxy:
                                             {
                                                 "status": resp.status_code,
                                                 "model": model,
+                                                "transport": "anthropic"
+                                                if is_anthropic
+                                                else "openai",
                                                 "upstream": upstream_url,
                                                 "attempt": attempt_idx + 1,
                                                 "request_sha256": hashlib.sha256(
@@ -418,11 +489,19 @@ class MultiRouteGuardProxy:
                                             sse.write(line + "\n")
                                             if line.startswith("data: "):
                                                 data_s = line[6:].strip()
-                                                if data_s == "[DONE]":
+                                                if not is_anthropic and data_s == "[DONE]":
                                                     done_line = line
                                                     continue
                                                 try:
-                                                    events.append(json.loads(data_s))
+                                                    ev = json.loads(data_s)
+                                                    events.append(ev)
+                                                    if (
+                                                        is_anthropic
+                                                        and isinstance(ev, dict)
+                                                        and ev.get("type") == "message_stop"
+                                                    ):
+                                                        done_line = line
+                                                        continue
                                                 except ValueError:
                                                     pass
                                             if done_line is not None:
@@ -446,7 +525,11 @@ class MultiRouteGuardProxy:
                         )
                         return
 
-                    usage = parse_sse_chat_usage(events)
+                    usage = (
+                        parse_anthropic_sse_usage(events)
+                        if is_anthropic
+                        else parse_sse_chat_usage(events)
+                    )
                     charged = proxy.ledger.settle_request(request_id, model, usage)
                     if peer_ok and done_line:
                         try:
@@ -507,6 +590,12 @@ class MultiRouteGuardProxy:
             return "http://127.0.0.1:0/v1"
         return f"http://127.0.0.1:{self.server.server_port}/v1"
 
+    @property
+    def anthropic_base_url(self) -> str:
+        if self.server is None:
+            return "http://127.0.0.1:0/anthropic"
+        return f"http://127.0.0.1:{self.server.server_port}/anthropic"
+
     def __enter__(self) -> MultiRouteGuardProxy:
         if self.thread is not None:
             self.thread.start()
@@ -524,6 +613,7 @@ class MultiRouteGuardProxy:
         *,
         relay_key: str,
         session_id: str = "root",
+        path: str = "/v1/chat/completions",
         retry_delays: tuple[float, ...] = (0.0, 0.01, 0.02),
     ) -> tuple[int, bytes]:
         """In-process execution path for strict-sandbox unit testing without TCP sockets."""
@@ -536,13 +626,24 @@ class MultiRouteGuardProxy:
             model = str(body.get("model", ""))
             if model not in self.allowed_models:
                 raise BudgetRefused(f"model {model!r} is not enabled in active profile")
-            body["stream"] = True
-            body["stream_options"] = {"include_usage": True}
-            for tool in body.get("tools") or []:
-                tname = (tool.get("function") or {}).get("name")
-                if tool.get("type") != "function" or tname not in self.allowed_tools:
-                    raise BudgetRefused(f"unapproved tool in wire request: {tname}")
             spec = self.ledger.models[model]
+            is_anthropic = (
+                path in ("/anthropic/v1/messages", "/anthropic/messages", "/v1/messages")
+                or spec.get("transport") == "anthropic-messages"
+            )
+            body["stream"] = True
+            if is_anthropic:
+                for tool in body.get("tools") or []:
+                    if "type" in tool or tool.get("name") not in self.allowed_tools:
+                        raise BudgetRefused(
+                            f"unapproved tool in Anthropic request: {tool.get('name')}"
+                        )
+            else:
+                body["stream_options"] = {"include_usage": True}
+                for tool in body.get("tools") or []:
+                    tname = (tool.get("function") or {}).get("name")
+                    if tool.get("type") != "function" or tname not in self.allowed_tools:
+                        raise BudgetRefused(f"unapproved tool in wire request: {tname}")
             max_tok = min(
                 int(body.get("max_tokens") or spec["max_output_tokens"]),
                 int(spec["max_output_tokens"]),
@@ -559,6 +660,15 @@ class MultiRouteGuardProxy:
             call_dir.mkdir(parents=True, exist_ok=True)
             (call_dir / "request.json").write_bytes(forward_raw)
 
+            upstream_headers = (
+                {
+                    "x-api-key": upstream_key,
+                    "content-type": "application/json",
+                    "anthropic-version": "2023-06-01",
+                }
+                if is_anthropic
+                else {"Authorization": f"Bearer {upstream_key}"}
+            )
             events: list[dict[str, Any]] = []
             chunks: list[bytes] = []
             last_conn_err: Exception | None = None
@@ -571,7 +681,7 @@ class MultiRouteGuardProxy:
                             "POST",
                             spec["upstream_url"],
                             content=forward_raw,
-                            headers={"Authorization": f"Bearer {upstream_key}"},
+                            headers=upstream_headers,
                         ) as resp:
                             last_conn_err = None
                             if resp.status_code != 200:
@@ -592,7 +702,9 @@ class MultiRouteGuardProxy:
             if last_conn_err is not None:
                 self.ledger.abort_pre_http(request_id, type(last_conn_err).__name__)
                 return 503, b'{"error":"upstream connect failed"}'
-            usage = parse_sse_chat_usage(events)
+            usage = (
+                parse_anthropic_sse_usage(events) if is_anthropic else parse_sse_chat_usage(events)
+            )
             self.ledger.settle_request(request_id, model, usage)
             return 200, b"".join(chunks)
         except BudgetRefused as exc:
