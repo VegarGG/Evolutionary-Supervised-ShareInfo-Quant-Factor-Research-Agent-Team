@@ -764,3 +764,156 @@ def test_evaluator_recovers_unreleased_feedback_after_interruption(
     # Subsequent poll is idempotent and archive sync ingests the recovered feedback.
     assert ev2.poll_once() == []
     assert [row["candidate_id"] for row in archive.sync_released_feedback()] == [cid]
+
+
+def test_research_runner_and_daemon_never_import_evaluator_or_full_zone() -> None:
+    import ast
+    import os
+    import subprocess
+    import sys
+
+    repo = Path(__file__).resolve().parents[2]
+    runner_path = repo / "harness/src/qfh_evo/runner.py"
+    tree = ast.parse(runner_path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "qfh_evo.evaluator":
+            raise AssertionError("runner.py must not import qfh_evo.evaluator")
+        if isinstance(node, ast.ImportFrom):
+            imported = {alias.name for alias in node.names}
+            assert not (imported & {"IndependentEvaluator", "load_full_protocol"})
+        if isinstance(node, ast.Import):
+            imported = {alias.name for alias in node.names}
+            assert "qfh_evo.evaluator" not in imported
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            if node.value.id == "zones" and node.attr == "full":
+                raise AssertionError("runner.py must never access zones.full")
+
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(
+            [
+                str(repo / "harness/src"),
+                str(repo / "packages/qfr_core/src"),
+                str(repo / "packages/qfr_eval/src"),
+            ]
+        ),
+    }
+    probe = (
+        "import sys, qfh_evo.runner, qfh_evo.daemon, qfh_evo.bounded_workbench, qfh_evo.archive; "
+        "assert 'qfh_evo.evaluator' not in sys.modules, 'evaluator must remain out-of-process'"
+    )
+    proc = subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+
+
+def test_evaluator_standalone_cli_once(tmp_path: Path) -> None:
+    import os
+    import subprocess
+    import sys
+
+    import yaml
+
+    built, epoch, full_proto, pub_card, _full_data, _full_source = _make_fixture_world(tmp_path)
+    ipc = tmp_path / "ipc"
+    bwb = BoundedWorkbench(
+        built.snapshots["research"].path, pub_card, tmp_path / "research/w0.sqlite3"
+    )
+    archive = ShareInfoArchive(
+        tmp_path / "research/archive.sqlite3", ipc / "outbox", ipc / "feedback"
+    )
+    state = ResearchDaemonState(
+        workbench=bwb,
+        archive=archive,
+        protocol_id=pub_card["protocol"]["protocol_id"],
+        dataset_label="test_etf",
+    )
+    wid = state.handle("begin_subagent", "orch-1", {"role": "factor_worker"})["child_id"]
+    assert (
+        state.handle(
+            "evaluate_w0_bounded",
+            wid,
+            {"expression": "Rank(EMA(Pct($close, 5), 5))", "expected_sign": 1, "horizon_days": 5},
+        )["ok"]
+        is True
+    )
+    cid = state.handle(
+        "submit_candidate",
+        wid,
+        {
+            "expression": "Rank(EMA(Pct($close, 5), 5))",
+            "expected_sign": 1,
+            "horizon_days": 5,
+            "economic_family": "momentum_trend",
+            "variation_op": "explore",
+            "parent_ids": [],
+            "hypothesis": "Smoothed 5-day sector momentum captures persistent drift.",
+            "mechanism": "Slow sector rotation sustains return autocorrelation.",
+            "falsification": "Sudden macro reversals erase medium-term drift.",
+        },
+    )["candidate_id"]
+    critic_id = state.handle("begin_subagent", "orch-1", {"role": "critic"})["child_id"]
+    state.handle(
+        "submit_critic_review",
+        critic_id,
+        {
+            "candidate_id": cid,
+            "verdict": "approve",
+            "economic_plausibility": "strong",
+            "parsimony_assessment": "parsimonious",
+            "critique_summary": "Parsimonious momentum signal.",
+        },
+    )
+    state.handle("publish_generation_survivors", "orch-1", {"candidate_ids": [cid]})
+
+    proto_file = tmp_path / "protocol.yaml"
+    proto_file.write_text(yaml.safe_dump(full_proto), encoding="utf-8")
+    epoch_dir = tmp_path / "configs" / "epochs"
+    epoch_dir.mkdir(parents=True, exist_ok=True)
+    (epoch_dir / f"{epoch.epoch_id}.yaml").write_text(
+        yaml.safe_dump(epoch.model_dump(mode="json")), encoding="utf-8"
+    )
+
+    repo = Path(__file__).resolve().parents[2]
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(
+            [
+                str(repo / "harness/src"),
+                str(repo / "packages/qfr_core/src"),
+                str(repo / "packages/qfr_eval/src"),
+            ]
+        ),
+    }
+    owner_dir = tmp_path / "owner_private"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "qfh_evo.evaluator",
+            "--once",
+            "--full-snapshot",
+            str(built.snapshots["full"].path),
+            "--protocol-file",
+            str(proto_file),
+            "--configs-dir",
+            str(tmp_path / "configs"),
+            "--epoch-name",
+            epoch.epoch_id,
+            "--outbox-dir",
+            str(ipc / "outbox"),
+            "--feedback-dir",
+            str(ipc / "feedback"),
+            "--owner-private-dir",
+            str(owner_dir),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    out_doc = json.loads(proc.stdout)
+    assert out_doc["evaluated_count"] == 1
+    assert out_doc["reports"][0]["candidate_id"] == cid
+    assert (ipc / "feedback" / f"{cid}.json").is_file()
+    assert (owner_dir / "owner_evidence" / f"{cid}.json").is_file()
+    assert [row["candidate_id"] for row in archive.sync_released_feedback()] == [cid]

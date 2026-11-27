@@ -1,13 +1,13 @@
-"""Stage A Evolutionary Campaign & DSH Web UI Runner.
+"""Stage A Evolutionary Campaign Runner (Research Zone W0 ONLY).
 
 Connects:
 1. BoundedWorkbench + ShareInfoArchive inside ResearchDaemonServer (W0 Research Zone ONLY),
 2. MultiRouteGuardProxy + StageASpendLedger over the shared SQLite campaign ledger,
-3. Native DeepSeek Harness (SDK headless campaign mode OR interactive `dsh web` UI mode)
-   with heterogeneous role routing (GLM-5.4 Orchestrator/Critic + GLM-5.3-Flash Workers,
-   plus DeepSeek routes built in),
-4. IndependentEvaluator (`zones/full` W1/W2/W3) running strictly between generations to
-   release enum-only verdicts & DiagnosticFlags back to the Feedback directory.
+3. Native DeepSeek Harness (SDK headless campaign mode) with heterogeneous role routing
+   (GLM-5.4 Orchestrator/Critic + GLM-5.3-Flash or DeepSeek-Flash Workers),
+4. File-based Outbox/Feedback IPC to an out-of-process IndependentEvaluator
+   (`python -m qfh_evo.evaluator`), never importing evaluator code or reading `zones/full`
+   or `eval_owner_private` inside this research runner process.
 """
 
 from __future__ import annotations
@@ -26,23 +26,20 @@ from typing import Any
 import yaml
 from deepseek_harness import DeepSeekHarness
 from qfr_core.data.snapshot import ZoneDirs, current_snapshot
-from qfr_eval.ingest.config import load_epoch
 
 from qfh.budget import Ledger
 from qfh.workspace import isolated_workspace
 from qfh_evo.archive import ShareInfoArchive
 from qfh_evo.bounded_workbench import BoundedWorkbench
 from qfh_evo.daemon import ResearchDaemonServer, ResearchDaemonState
-from qfh_evo.evaluator import IndependentEvaluator
+from qfh_evo.datasets import DATASET_SPECS, REPO_ROOT
 from qfh_evo.guard import (
     MultiRouteGuardProxy,
     StageASpendLedger,
     load_evo_roles_config,
     make_default_campaign_ledger,
 )
-from qfh_evo.protocol_card import build_public_protocol_card, load_full_protocol
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
+from qfh_evo.protocol_card import build_public_protocol_card
 
 EVO_TOOLS = {
     "archive_status",
@@ -55,31 +52,6 @@ EVO_TOOLS = {
     "submit_critic_review",
     "publish_generation_survivors",
     "spawn_evo_worker",
-}
-
-DATASET_SPECS: dict[str, dict[str, str]] = {
-    "csi300_s1": {
-        "label": "A-Share CSI300 Stratified 30-Stock Subset (Rung S1)",
-        "dir": "datasets/csi300_s1",
-        "protocol": "configs/protocols/cn_csi300_subset_v1.yaml",
-        "epoch": "stage_a_2022_2026",
-        "market_note": (
-            "China A-share CSI300 equities (T+1 settlement, 10%/20% price limits, "
-            "5 bps buy / 15 bps sell incl. stamp duty). Focus on cross-sectional momentum, "
-            "mean-reversion, volume-price divergence, volatility-scaled trend, and VWAP/close flow."
-        ),
-    },
-    "cn_etf_e1": {
-        "label": "Chinese Industry-Level ETFs 20-Sector Universe (Rung E1)",
-        "dir": "datasets/cn_etf_e1",
-        "protocol": "configs/protocols/cn_industry_etf_daily_v1.yaml",
-        "epoch": "stage_a_2022_2026",
-        "market_note": (
-            "20 liquid Chinese sector/industry ETFs (zero stamp duty: 3 bps buy / 3 bps sell). "
-            "Focus on cross-industry rotation, medium-horizon smoothed trend, volume-surge "
-            "confirmation, dispersion/volatility scaling, and overextension reversal."
-        ),
-    },
 }
 
 ORCHESTRATOR_PERSONA = (
@@ -404,29 +376,27 @@ def run_evolution_campaign(
     generations: int = 1,
     profile_name: str = "glm_hetero",
     sublimit_cny: float | None = None,
+    feedback_wait_seconds: float = 0.0,
     http_client_factory=None,
     ledger_override: Ledger | None = None,
 ) -> dict[str, Any]:
-    """Execute a complete multi-generation evolutionary campaign via native DeepSeekHarness SDK."""
+    """Execute a multi-generation evolutionary campaign via native DeepSeekHarness SDK (W0 only)."""
     if dataset_key not in DATASET_SPECS:
         raise ValueError(f"unknown dataset {dataset_key}; choose from {sorted(DATASET_SPECS)}")
     dspec = DATASET_SPECS[dataset_key]
     roles_cfg = load_evo_roles_config(REPO_ROOT / "configs/evo/roles.yaml")
-    epoch = load_epoch(REPO_ROOT / "configs", dspec["epoch"])
     proto_path = REPO_ROOT / dspec["protocol"]
-    full_proto = load_full_protocol(proto_path)
     pub_card = build_public_protocol_card(
         proto_path, REPO_ROOT / "configs/release_policies/default_v1.yaml"
     )
+    protocol_id = str(pub_card["protocol"]["protocol_id"])
 
     zones = ZoneDirs.under(private_dir / dspec["dir"] / "snapshots")
     res_snap_path = current_snapshot(zones.research)
-    full_snap_path = current_snapshot(zones.full)
 
     camp_root = private_dir / "evo-campaigns" / campaign_id
     research_dir = camp_root / "research"
     ipc_dir = camp_root / "ipc"
-    eval_private_dir = camp_root / "eval_owner_private"
     dsh_home = camp_root / "dsh-home"
     workspace = isolated_workspace(camp_root)
 
@@ -446,17 +416,8 @@ def run_evolution_campaign(
     daemon_state = ResearchDaemonState(
         workbench=bwb,
         archive=archive,
-        protocol_id=full_proto["protocol_id"],
+        protocol_id=protocol_id,
         dataset_label=dspec["label"],
-    )
-
-    evaluator = IndependentEvaluator(
-        full_snapshot_path=full_snap_path,
-        protocol=full_proto,
-        epoch=epoch,
-        outbox_dir=ipc_dir / "outbox",
-        feedback_dir=ipc_dir / "feedback",
-        owner_private_dir=eval_private_dir,
     )
 
     base_ledger = ledger_override or make_default_campaign_ledger(private_dir)
@@ -557,9 +518,15 @@ def run_evolution_campaign(
                     session_id=f"{campaign_id}-gen{gen_idx}",
                 )
 
-            # Independent Evaluator polls Outbox on its schedule between generations!
-            released_reports = evaluator.poll_once()
-            archive.sync_released_feedback()
+            # Passive IPC wait only: IndependentEvaluator runs in a separate OS process.
+            outbox_cids = [p.stem for p in sorted((ipc_dir / "outbox").glob("cand_*.json"))]
+            if feedback_wait_seconds > 0 and outbox_cids:
+                deadline = time.monotonic() + feedback_wait_seconds
+                while time.monotonic() < deadline:
+                    if all((ipc_dir / "feedback" / f"{cid}.json").is_file() for cid in outbox_cids):
+                        break
+                    time.sleep(0.05)
+            released_reports = archive.sync_released_feedback()
             frontier_now = archive.frontier_summary()
 
             gen_record = {
@@ -612,6 +579,7 @@ def main() -> None:
     parser.add_argument("--generations", type=int, default=1)
     parser.add_argument("--profile", default="glm_hetero")
     parser.add_argument("--sublimit-cny", type=float, default=None)
+    parser.add_argument("--feedback-wait-seconds", type=float, default=0.0)
     args = parser.parse_args()
 
     result = run_evolution_campaign(
@@ -621,6 +589,7 @@ def main() -> None:
         generations=args.generations,
         profile_name=args.profile,
         sublimit_cny=args.sublimit_cny,
+        feedback_wait_seconds=args.feedback_wait_seconds,
     )
     print(
         json.dumps(

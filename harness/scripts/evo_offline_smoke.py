@@ -8,7 +8,10 @@ Workbench, ShareInfo Archive, and Independent W1/W2/W3 Evaluator using mocked SS
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -362,6 +365,18 @@ class ScriptedHeteroLLM:
         )
 
 
+def _subprocess_env(repo: Path) -> dict[str, str]:
+    py_paths = [
+        str(repo / "harness/src"),
+        str(repo / "packages/qfr_core/src"),
+        str(repo / "packages/qfr_eval/src"),
+    ]
+    existing = os.environ.get("PYTHONPATH", "")
+    if existing:
+        py_paths.append(existing)
+    return {**os.environ, "PYTHONPATH": os.pathsep.join(py_paths)}
+
+
 def main() -> None:
     repo = Path(__file__).resolve().parents[2]
     real_private = repo / ".qfh-private"
@@ -383,27 +398,56 @@ def main() -> None:
             max_requests_per_step=20,
         )
         synthetic_ledger = Ledger(tmp_dir / "synthetic-spend.sqlite3", policy)
+        sub_env = _subprocess_env(repo)
         results = {}
         for profile_name, worker_model, camp_id in (
             ("glm_hetero", "glm-5.3-flash", "offline-smoke-glm"),
             ("deepseek_glm_hybrid", "deepseek-flash", "offline-smoke-hybrid"),
         ):
             scripted = ScriptedHeteroLLM(expected_worker_model=worker_model)
-            summary = run_evolution_campaign(
-                private_dir=tmp_dir,
-                dataset_key="csi300_s1",
-                campaign_id=camp_id,
-                generations=2,
-                profile_name=profile_name,
-                sublimit_cny=5.0,
-                http_client_factory=lambda s=scripted: httpx.Client(
-                    transport=httpx.MockTransport(s.handler)
-                ),
-                ledger_override=synthetic_ledger,
+            eval_proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "qfh_evo.evaluator",
+                    "--private",
+                    str(tmp_dir),
+                    "--dataset",
+                    "csi300_s1",
+                    "--campaign-id",
+                    camp_id,
+                    "--daemon",
+                    "--poll-interval-seconds",
+                    "0.1",
+                ],
+                env=sub_env,
             )
+            try:
+                summary = run_evolution_campaign(
+                    private_dir=tmp_dir,
+                    dataset_key="csi300_s1",
+                    campaign_id=camp_id,
+                    generations=2,
+                    profile_name=profile_name,
+                    sublimit_cny=5.0,
+                    feedback_wait_seconds=10.0,
+                    http_client_factory=lambda s=scripted: httpx.Client(
+                        transport=httpx.MockTransport(s.handler)
+                    ),
+                    ledger_override=synthetic_ledger,
+                )
+            finally:
+                eval_proc.terminate()
+                try:
+                    eval_proc.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    eval_proc.kill()
+                    eval_proc.wait(timeout=5.0)
             expected_models = {"glm-5.4", worker_model}
-            if scripted.models_seen != expected_models or (
-                summary["final_frontier"]["total_candidates"] != 2
+            if (
+                scripted.models_seen != expected_models
+                or summary["final_frontier"]["total_candidates"] != 2
+                or sum(summary["final_frontier"]["tier_counts"].values()) != 2
             ):
                 diag = json.dumps(
                     {

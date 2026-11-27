@@ -437,3 +437,132 @@ class IndependentEvaluator:
         feedback_file = self.feedback_dir / f"{cid}.json"
         self._atomic_write_bytes(feedback_file, (released_json + "\n").encode("utf-8"))
         return released
+
+
+def build_campaign_evaluator(
+    *,
+    private_dir: Path,
+    dataset_key: str,
+    campaign_id: str,
+    outbox_dir: Path | None = None,
+    feedback_dir: Path | None = None,
+    owner_private_dir: Path | None = None,
+) -> IndependentEvaluator:
+    """Construct an IndependentEvaluator for a configured Stage A dataset and campaign."""
+    from qfr_core.data.snapshot import ZoneDirs, current_snapshot
+    from qfr_eval.ingest.config import load_epoch
+
+    from qfh_evo.datasets import DATASET_SPECS, REPO_ROOT
+    from qfh_evo.protocol_card import load_full_protocol
+
+    if dataset_key not in DATASET_SPECS:
+        raise ValueError(f"unknown dataset {dataset_key}; choose from {sorted(DATASET_SPECS)}")
+    dspec = DATASET_SPECS[dataset_key]
+    epoch = load_epoch(REPO_ROOT / "configs", dspec["epoch"])
+    full_proto = load_full_protocol(REPO_ROOT / dspec["protocol"])
+    zones = ZoneDirs.under(private_dir / dspec["dir"] / "snapshots")
+    full_snap_path = current_snapshot(zones.full)
+    camp_root = private_dir / "evo-campaigns" / campaign_id
+    return IndependentEvaluator(
+        full_snapshot_path=full_snap_path,
+        protocol=full_proto,
+        epoch=epoch,
+        outbox_dir=outbox_dir or (camp_root / "ipc" / "outbox"),
+        feedback_dir=feedback_dir or (camp_root / "ipc" / "feedback"),
+        owner_private_dir=owner_private_dir or (camp_root / "eval_owner_private"),
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Standalone pull-only W1/W2/W3 evaluator CLI (--once or --daemon)."""
+    import argparse
+    import signal
+    import threading
+
+    from qfr_eval.ingest.config import load_epoch
+
+    from qfh_evo.datasets import DATASET_SPECS, REPO_ROOT
+    from qfh_evo.protocol_card import load_full_protocol
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--private", type=Path, default=REPO_ROOT / ".qfh-private")
+    parser.add_argument("--dataset", choices=sorted(DATASET_SPECS), default=None)
+    parser.add_argument("--campaign-id", default=None)
+    parser.add_argument("--full-snapshot", type=Path, default=None)
+    parser.add_argument("--protocol-file", type=Path, default=None)
+    parser.add_argument("--configs-dir", type=Path, default=REPO_ROOT / "configs")
+    parser.add_argument("--epoch-name", default=None)
+    parser.add_argument("--outbox-dir", type=Path, default=None)
+    parser.add_argument("--feedback-dir", type=Path, default=None)
+    parser.add_argument("--owner-private-dir", type=Path, default=None)
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument("--once", action="store_true", help="Run one poll pass and exit.")
+    mode_group.add_argument(
+        "--daemon",
+        action="store_true",
+        help="Poll Outbox periodically until SIGINT/SIGTERM.",
+    )
+    parser.add_argument("--poll-interval-seconds", type=float, default=0.5)
+    args = parser.parse_args(argv)
+
+    if args.dataset and args.campaign_id:
+        evaluator = build_campaign_evaluator(
+            private_dir=args.private.resolve(),
+            dataset_key=args.dataset,
+            campaign_id=args.campaign_id,
+            outbox_dir=args.outbox_dir.resolve() if args.outbox_dir else None,
+            feedback_dir=args.feedback_dir.resolve() if args.feedback_dir else None,
+            owner_private_dir=(
+                args.owner_private_dir.resolve() if args.owner_private_dir else None
+            ),
+        )
+    else:
+        missing = [
+            flag
+            for flag, val in (
+                ("--full-snapshot", args.full_snapshot),
+                ("--protocol-file", args.protocol_file),
+                ("--epoch-name", args.epoch_name),
+                ("--outbox-dir", args.outbox_dir),
+                ("--feedback-dir", args.feedback_dir),
+                ("--owner-private-dir", args.owner_private_dir),
+            )
+            if val is None
+        ]
+        if missing:
+            parser.error(
+                "provide (--dataset and --campaign-id) or explicit paths: missing "
+                + ", ".join(missing)
+            )
+        evaluator = IndependentEvaluator(
+            full_snapshot_path=args.full_snapshot.resolve(),
+            protocol=load_full_protocol(args.protocol_file.resolve()),
+            epoch=load_epoch(args.configs_dir.resolve(), args.epoch_name),
+            outbox_dir=args.outbox_dir.resolve(),
+            feedback_dir=args.feedback_dir.resolve(),
+            owner_private_dir=args.owner_private_dir.resolve(),
+        )
+
+    if not args.daemon:
+        reports = evaluator.poll_once()
+        print(json.dumps({"evaluated_count": len(reports), "reports": reports}, indent=2))
+        return 0
+
+    stop_event = threading.Event()
+
+    def _stop_handler(_signum: int, _frame: Any) -> None:
+        stop_event.set()
+
+    signal.signal(signal.SIGINT, _stop_handler)
+    signal.signal(signal.SIGTERM, _stop_handler)
+
+    poll_interval = max(0.02, float(args.poll_interval_seconds))
+    while not stop_event.is_set():
+        evaluator.poll_once()
+        stop_event.wait(poll_interval)
+    evaluator.poll_once()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
