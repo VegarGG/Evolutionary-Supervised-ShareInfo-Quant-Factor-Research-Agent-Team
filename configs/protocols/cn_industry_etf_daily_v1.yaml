@@ -1,0 +1,27 @@
+protocol_id: cn_industry_etf_daily
+version: '1'
+epoch_ref: stage_a_2022_2026
+supported_kinds: [factor, strategy]
+universe: {name: industry_etf, membership: point_in_time}
+eligibility: {listed_days_min: 40, exclude_suspended: true, cross_section_min: 14}
+label: {decision: close_t, execution: close_t_plus_1, end: close_t_plus_1_plus_h, horizons: [1, 5, 10, 20], primary: 5}
+preprocessing: {winsor_lower: 0.01, winsor_upper: 0.99, normalization: zscore, size_neutral_diagnostic: true}
+quantiles: 5
+# Chinese ETFs are exempt from stamp duty; transaction costs reflect commission + slippage only.
+costs: {long_short_bps_per_side: 4, buy_bps: 3, sell_bps: 3}
+reference_strategy: {type: topk_dropout, top_k: 4, dropout: 1, rebalance: daily, long_only: true}
+strategy_bounds: {top_k: [3, 10], dropout: [1, 4], max_components: 6}
+fingerprint: {dates: 40, window: W0, seed: 20261126}
+dsl: {max_nodes: 24, max_depth: 6, max_fields: 4, max_constants: 3, max_lookback_days: 120, max_corr_cov_nesting: 2, windows: [1, 2, 3, 5, 10, 20, 40, 60, 120]}
+screening: {coverage_min: 0.80, prefix_probe_dates: 5, prefix_tolerance: 1.0e-9, cpu_seconds: 60, memory_gb: 2, degenerate_date_fraction_max: 0.15}
+dedup: {behavioral_similarity_min: 0.95}
+gates:
+  w1_factor: {sign: 1, rankic_min: 0.015, ir_min: 0.10, nw_t_min: 1.0, library_correlation_max: 0.75, turnover_max: 0.60}
+  w1_strategy: {rankic_min: 0.015, nw_t_min: 1.0, net_sharpe_min: 0.35, ir_min: 0.20, drawdown_max: 0.30, strategy_correlation_max: 0.80}
+  w2_factor: {rankic_min: 0.010, ir_min: 0.06, ls_net_sharpe_min: 0.20}
+  w2_strategy: {net_sharpe_min: 0.25, ir_min: 0.15}
+  holdout_factor: {rankic_min: 0.008, ls_net_sharpe_min: 0.20, reference_ir_min: 0.20}
+  holdout_strategy: {net_sharpe_min: 0.25, ir_min: 0.20}
+  acceptance: {dsr_min: 0.80, cluster_similarity: 0.7, pbo_max: 0.35, pbo_blocks: 8, hlz_t_min: 2.0, incubation_days_min: 60, consistency_z_min: -1.645, forward_drawdown_max: 0.20, library_correlation_max: 0.65, complete_data_min: 0.95}
+simulation: {trading_days: 60, checkpoint_days: 20, capital_cny: 10000000, lot_size: 100, staleness_days: 2}
+monitoring: {rolling_days: 60, rankic_mean_below: 0, consecutive_days: 20}

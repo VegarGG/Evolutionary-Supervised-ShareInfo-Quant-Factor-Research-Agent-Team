@@ -1,0 +1,135 @@
+version: '1'
+active_profile: glm_hetero
+
+stage_a_budget:
+  stage_a_sublimit_cny: 50.0
+  original_campaign_ceiling_cny: 200.0
+  max_concurrency: 3
+  worker_w0_eval_quota: 6
+  generation_w0_eval_quota: 24
+
+models:
+  glm-5.4:
+    provider: glm_coding
+    dsh_provider_id: zai-coding-cn
+    upstream_url: https://open.bigmodel.cn/api/coding/paas/v4/chat/completions
+    credential_ref: ZAI_CODING_CN_API_KEY
+    tier: strong
+    input_micro_cny_per_token: 4
+    output_micro_cny_per_token: 16
+    context_window: 1048576
+    max_output_tokens: 32768
+    supports_reasoning_effort: true
+    thinking_format: zai
+  glm-5.3-flash:
+    provider: glm_coding
+    dsh_provider_id: zai-coding-cn
+    upstream_url: https://open.bigmodel.cn/api/coding/paas/v4/chat/completions
+    credential_ref: ZAI_CODING_CN_API_KEY
+    tier: fast
+    input_micro_cny_per_token: 1
+    output_micro_cny_per_token: 4
+    context_window: 1048576
+    max_output_tokens: 32768
+    supports_reasoning_effort: true
+    thinking_format: zai
+  deepseek-reasoner:
+    provider: deepseek
+    dsh_provider_id: qfh-deepseek-chat
+    upstream_url: https://api.deepseek.com/chat/completions
+    credential_ref: DEEPSEEK_API_KEY
+    tier: strong
+    input_micro_cny_per_token: 4
+    output_micro_cny_per_token: 16
+    context_window: 131072
+    max_output_tokens: 16384
+    supports_reasoning_effort: false
+    thinking_format: deepseek
+  deepseek-chat:
+    provider: deepseek
+    dsh_provider_id: qfh-deepseek-chat
+    upstream_url: https://api.deepseek.com/chat/completions
+    credential_ref: DEEPSEEK_API_KEY
+    tier: fast
+    input_micro_cny_per_token: 2
+    output_micro_cny_per_token: 8
+    context_window: 131072
+    max_output_tokens: 8192
+    supports_reasoning_effort: false
+    thinking_format: none
+
+profiles:
+  glm_hetero:
+    description: "Active Stage A profile: GLM-5.4 Orchestrator & Critic + GLM-5.3-Flash Workers"
+    roles:
+      orchestrator:
+        model: glm-5.4
+        reasoning_effort: high
+        max_tokens: 28672
+        temperature: 0.2
+      strategist:
+        model: glm-5.4
+        reasoning_effort: high
+        max_tokens: 20480
+        temperature: 0.5
+      factor_worker:
+        model: glm-5.3-flash
+        reasoning_effort: low
+        max_tokens: 12288
+        temperature: 0.3
+      critic:
+        model: glm-5.4
+        reasoning_effort: high
+        max_tokens: 20480
+        temperature: 0.1
+        must_differ_from_worker: true
+
+  deepseek_glm_hybrid:
+    description: "Cross-vendor profile: DeepSeek Reasoner Orchestrator/Critic + GLM Flash Workers"
+    roles:
+      orchestrator:
+        model: deepseek-reasoner
+        reasoning_effort: high
+        max_tokens: 16384
+        temperature: 0.2
+      strategist:
+        model: glm-5.4
+        reasoning_effort: high
+        max_tokens: 12288
+        temperature: 0.5
+      factor_worker:
+        model: glm-5.3-flash
+        reasoning_effort: low
+        max_tokens: 8192
+        temperature: 0.3
+      critic:
+        model: deepseek-reasoner
+        reasoning_effort: high
+        max_tokens: 12288
+        temperature: 0.1
+        must_differ_from_worker: true
+
+  deepseek_hetero:
+    description: "Pure DeepSeek heterogeneous profile: Reasoner Orchestrator/Critic + Chat Workers"
+    roles:
+      orchestrator:
+        model: deepseek-reasoner
+        reasoning_effort: high
+        max_tokens: 16384
+        temperature: 0.2
+      strategist:
+        model: deepseek-reasoner
+        reasoning_effort: high
+        max_tokens: 12288
+        temperature: 0.5
+      factor_worker:
+        model: deepseek-chat
+        reasoning_effort: low
+        max_tokens: 8192
+        temperature: 0.3
+      critic:
+        model: deepseek-reasoner
+        reasoning_effort: high
+        max_tokens: 12288
+        temperature: 0.1
+        must_differ_from_worker: true

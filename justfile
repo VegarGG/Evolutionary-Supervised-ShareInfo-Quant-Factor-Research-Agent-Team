@@ -6,14 +6,15 @@ harness-check:
     uv run --project harness --locked ruff format --check harness
     node --check harness/dsh-plugin/index.js
     node --check harness/dsh-plugin/client.js
-    node --check harness/dsh-plugin/research.js
     node --check harness/dsh-plugin/native-models.js
-    node --check harness/dsh-plugin/adaptive.js
-    node --check harness/dsh-plugin/case.js
+    node --check harness/dsh-plugin/evo.js
     uv run --project harness --locked python scripts/check_licenses.py
 
 harness-test:
-    uv run --project harness --locked pytest -c harness/pyproject.toml harness/tests -q
+    PYTHONPATH=harness/src uv run --project harness --locked pytest -c harness/pyproject.toml harness/tests -q
+
+harness-evo *args:
+    PYTHONPATH=harness/src uv run --project harness --locked python -m qfh_evo.runner {{args}}
 
 harness-ui:
     PYTHONPATH=harness/src uv run --project harness --locked python harness/scripts/start_ui.py --install-plugin

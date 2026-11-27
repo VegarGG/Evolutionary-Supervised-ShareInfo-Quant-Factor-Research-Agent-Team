@@ -6,9 +6,29 @@ Current development authority: `docs/harness/PLAN.md`, approved by the owner on
 QFR specifications. Preserve them and their evidence. Decision log: docs/decisions.md.
 
 ## Approved harness work
-- **Owner paused all trials** on November 26 at 21:27 New York. All provider
-  admission is closed. No live arms may resume without a new owner instruction.
-  The last Flash request settled and both GLM 5.4 arms are unstarted.
+- **Stage A Evolutionary Overhaul (November 26–27)**: Following the owner's
+  graceful pause of `formula-matrix-20261126` (preserved at tag
+  `archive/formula-matrix-paused-2026-11-26` and `harness/archive/`), the owner
+  authorized Stage A development and a **CNY 50.00** Stage A sublimit inside the
+  original ¥200.00 cumulative ledger:
+  1. Bounded `W0` Research Workbench (`BoundedWorkbench`) with protocol-locked
+     settings, quota caps, and coarsened/banded diagnostics; strict pull-only
+     `IndependentEvaluator` over `W1/W2/W3` releasing enum verdicts/flags only.
+  2. Dual cached datasets (`csi300_s1` 30-stock CSI300 subset and `cn_etf_e1`
+     20-sector free public Chinese ETF cache) plus `RiceQuantEtfConnector` and
+     `IfindEtfConnector` for live exit-gate/deployment use.
+  3. Heterogeneous DSH role routing (`configs/evo/roles.yaml`): `glm_hetero`
+     default (`glm-5.4` Orchestrator & Critic + `glm-5.3-flash` Workers) with
+     `deepseek_glm_hybrid` and `deepseek_hetero` built in for later switch/mix.
+  4. Completed offline smoke and four live Stage A runs (`203/204` settled, `1`
+     preserved `unknown` stream reset, `16.647489 CNY` of `50.00 CNY` used).
+     Current shared ledger (`742` rows, `0` pending): `118.849826 CNY` accounted,
+     `14.633400 CNY` reserved, `66.516774 CNY` unreserved. Full evidence in
+     `docs/harness/STAGE_A_EVOLUTION_2026-11-26.md`. Do not run further paid
+     campaigns without explicit owner direction.
+- **Owner paused prior formula-matrix trials** on November 26 at 21:27 New York.
+  The last Flash request settled and both GLM 5.4 formula-matrix arms remain
+  unstarted and archived.
 - November 26 owner work package covers the remaining formula-description issue and
   four serial native BaoStock arms. Run one fixed and one adaptive workflow each on
   GLM 5.3 Flash and GLM 5.4 at maximum effort, using the original ¥200 cumulative

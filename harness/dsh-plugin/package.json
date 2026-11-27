@@ -9,13 +9,11 @@
     "./package.json": "./package.json",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./client": "./client.js",
-    "./research": "./research.js"
+    "./evo": "./evo.js"
   },
   "files": [
     "index.js",
-    "research.js",
-    "adaptive.js",
-    "case.js",
+    "evo.js",
     "native-models.js",
     "cordis.patch.yml",
     "client.js",

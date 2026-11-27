@@ -1,0 +1,477 @@
+"""Offline tests for Stage A qfh_evo (Bounded W0, Archive, Evaluator, Daemon, Guard)."""
+
+from __future__ import annotations
+
+import json
+from datetime import date
+from pathlib import Path
+
+import httpx
+import polars as pl
+import pytest
+from qfr_core.config import EpochConfig, WindowConfig
+from qfr_core.data.panel import DATE
+from qfr_core.data.snapshot import ZoneDirs, write_snapshot
+from qfr_eval.ingest.cn_etf import observations_to_snapshot_data
+from qfr_eval.ingest.zones import build_zones
+
+from qfh.budget import BudgetPolicy, Ledger
+from qfh_evo.archive import (
+    ShareInfoArchive,
+)
+from qfh_evo.bounded_workbench import BoundedWorkbench
+from qfh_evo.daemon import ResearchDaemonState
+from qfh_evo.evaluator import IndependentEvaluator
+from qfh_evo.guard import MultiRouteGuardProxy, StageASpendLedger, load_evo_roles_config
+from qfh_evo.protocol_card import build_public_protocol_card, load_full_protocol
+
+
+def _make_fixture_world(tmp_path: Path):
+    """Build deterministic full + research (W0) snapshots with a planted momentum signal."""
+    import numpy as np
+
+    rng = np.random.default_rng(42)
+    days = []
+    cur = date(2022, 1, 3)
+    from datetime import timedelta
+
+    while len(days) < 420:
+        if cur.weekday() < 5:
+            days.append(cur)
+        cur += timedelta(days=1)
+
+    epoch = EpochConfig(
+        epoch_id="evo_test_epoch",
+        version="1",
+        W0=WindowConfig(start=days[60], end=days[200]),
+        W1=WindowConfig(start=days[215], end=days[290]),
+        W2=WindowConfig(start=days[305], end=days[360]),
+        W3=WindowConfig(start=days[375], end=days[415]),
+        embargo_trading_days=10,
+    )
+
+    symbols = [f"SH5128{i:02d}" for i in range(16)]
+    prices = {s: 1.0 + 0.1 * i for i, s in enumerate(symbols)}
+    drifts = {s: 0.0 for s in symbols}
+    rows = []
+    for d in days:
+        for s in symbols:
+            # Persistent AR(1) drift so 5-day momentum has positive RankIC across W0/W1/W2!
+            shock = float(rng.normal(0.0, 0.012))
+            drifts[s] = 0.65 * drifts[s] + 0.35 * shock
+            ret = drifts[s] + float(rng.normal(0.0, 0.006))
+            prices[s] = max(0.20, prices[s] * (1.0 + ret))
+            c = round(prices[s], 4)
+            v = float(round(100_000 * (1.0 + abs(ret) * 10.0), 1))
+            rows.append(
+                {
+                    "date": d,
+                    "instrument": s,
+                    "open": round(c * 0.998, 4),
+                    "high": round(c * 1.006, 4),
+                    "low": round(c * 0.994, 4),
+                    "close": c,
+                    "volume": v,
+                    "amount": round(c * v, 2),
+                    "factor": 1.0,
+                }
+            )
+    obs = pl.DataFrame(rows)
+    data, source = observations_to_snapshot_data(obs, "a" * 64, "synthetic_etf", symbols)
+    zones = ZoneDirs.under(tmp_path / "snapshots")
+    built = build_zones(zones, data, source, epoch, ["full", "research"])
+
+    proto_yaml = Path("configs/protocols/cn_industry_etf_daily_v1.yaml")
+    if not proto_yaml.exists():
+        proto_yaml = (
+            Path(__file__).resolve().parents[2] / "configs/protocols/cn_industry_etf_daily_v1.yaml"
+        )
+    full_proto = load_full_protocol(proto_yaml)
+    pub_card = build_public_protocol_card(proto_yaml)
+    return built, epoch, full_proto, pub_card, data, source
+
+
+def test_bounded_workbench_quotas_normalization_and_parent_delta(tmp_path: Path) -> None:
+    built, _epoch, _full_proto, pub_card, _, _ = _make_fixture_world(tmp_path)
+    bwb = BoundedWorkbench(
+        built.snapshots["research"].path,
+        pub_card,
+        tmp_path / "w0_ledger.sqlite3",
+        max_evals_per_worker=2,
+        max_evals_per_generation=4,
+    )
+
+    # 1. Bare field names (close instead of $close) normalize automatically!
+    v_ok = bwb.validate_dsl("Rank(Pct(close, 5))", expected_sign=1, horizon_days=5)
+    assert v_ok["valid"] is True
+    assert v_ok["canonical_expression"] == "Rank(Pct($close,5))"
+    assert "Uses $close" in v_ok["explanation"]
+
+    # 2. Invalid DSL returns structured guidance WITHOUT charging W0 quota.
+    v_bad = bwb.validate_dsl("UnknownOp($close, 999)", expected_sign=1)
+    assert v_bad["valid"] is False
+    assert "allowed_fields" in v_bad
+    assert bwb.quota_status("w1", 1)["worker_used"] == 0
+
+    # 3. First W0 evaluation charges 1 slot; exact repeat reuses cache for 0 extra charge.
+    r1 = bwb.evaluate_w0_bounded(
+        worker_id="w1",
+        generation=1,
+        expression="Rank(Pct(close, 5))",
+        expected_sign=1,
+        horizon_days=5,
+    )
+    assert r1["ok"] is True
+    assert r1["quota"]["worker_used"] == 1
+    assert "net_sharpe_band" in r1["execution_banded"]
+    assert "final_nav" not in json.dumps(r1)  # Coarsened: never leaks raw final_nav!
+
+    r1_repeat = bwb.evaluate_w0_bounded(
+        worker_id="w1",
+        generation=1,
+        expression="Rank(Pct($close, 5))",
+        expected_sign=1,
+        horizon_days=5,
+    )
+    assert r1_repeat["quota_reused"] is True
+    assert r1_repeat["quota"]["worker_used"] == 1
+
+    # 4. Mutate parent and check parent_delta; exhaust worker quota (2/2) -> 3rd distinct blocked!
+    parent_rec = {
+        "candidate_id": "cand_0001",
+        "canonical_expression": r1["canonical_expression"],
+        "w0_diagnostics": r1,
+        "w0_fitness": r1["w0_fitness"],
+    }
+    r2 = bwb.evaluate_w0_bounded(
+        worker_id="w1",
+        generation=1,
+        expression="Rank(EMA(Pct($close, 5), 5))",
+        expected_sign=1,
+        horizon_days=5,
+        parent_record=parent_rec,
+    )
+    assert r2["ok"] is True
+    assert r2["parent_delta"]["parent_id"] == "cand_0001"
+    assert r2["quota"]["worker_remaining"] == 0
+
+    r3_blocked = bwb.evaluate_w0_bounded(
+        worker_id="w1",
+        generation=1,
+        expression="Rank(Std($ret, 10))",
+        expected_sign=-1,
+        horizon_days=5,
+    )
+    assert r3_blocked["ok"] is False
+    assert r3_blocked["reason_code"] == "W0_WORKER_QUOTA_EXHAUSTED"
+
+
+def test_daemon_archive_evaluator_e2e_and_w3_zero_leak_invariant(tmp_path: Path) -> None:
+    built, epoch, full_proto, pub_card, full_data, full_source = _make_fixture_world(tmp_path)
+    ipc = tmp_path / "ipc"
+    bwb = BoundedWorkbench(
+        built.snapshots["research"].path, pub_card, tmp_path / "research/w0.sqlite3"
+    )
+    archive = ShareInfoArchive(
+        tmp_path / "research/archive.sqlite3", ipc / "outbox", ipc / "feedback"
+    )
+    state = ResearchDaemonState(
+        workbench=bwb,
+        archive=archive,
+        protocol_id=full_proto["protocol_id"],
+        dataset_label="test_etf",
+    )
+
+    def call(op: str, sid: str, args: dict | None = None) -> dict:
+        return state.handle(op, sid, args or {})
+
+    if True:
+        status0 = call("archive_status", "orch-1")
+        assert status0["research_window"]["name"] == "W0"
+
+        w_sub = call("begin_subagent", "orch-1", {"role": "factor_worker"})
+        wid = w_sub["child_id"]
+
+        ev = call(
+            "evaluate_w0_bounded",
+            wid,
+            {"expression": "Rank(EMA(Pct($close, 5), 5))", "expected_sign": 1, "horizon_days": 5},
+        )
+        assert ev["ok"] is True
+
+        sub_res = call(
+            "submit_candidate",
+            wid,
+            {
+                "expression": "Rank(EMA(Pct($close, 5), 5))",
+                "expected_sign": 1,
+                "horizon_days": 5,
+                "economic_family": "momentum_trend",
+                "variation_op": "explore",
+                "parent_ids": [],
+                "hypothesis": "Smoothed 5-day sector momentum captures persistent industry drift.",
+                "mechanism": "Gradual sector rotation creates multi-day return autocorrelation.",
+                "falsification": "Sharp macro policy reversals cause momentum crashes.",
+            },
+        )
+        cid = sub_res["candidate_id"]
+        assert cid == "cand_0001"
+
+        # Near-duplicate submission is blocked deterministically!
+        with pytest.raises(ValueError, match="near-duplicate|already exists"):
+            call(
+                "submit_candidate",
+                wid,
+                {
+                    "expression": "Rank(EMA(Pct($close, 5), 5))",
+                    "expected_sign": 1,
+                    "horizon_days": 5,
+                    "economic_family": "momentum_trend",
+                    "variation_op": "explore",
+                    "parent_ids": [],
+                    "hypothesis": "Duplicate attempt.",
+                    "mechanism": "Duplicate mechanism.",
+                    "falsification": "Duplicate falsification.",
+                },
+            )
+
+        # Dead-end lesson recording works
+        call(
+            "record_dead_end",
+            wid,
+            {
+                "attempted_expression": "Rank(-$ret)",
+                "failure_mode": "HIGH_TURNOVER",
+                "lesson": "Raw 1-day reversal has excessive daily turnover without smoothing.",
+            },
+        )
+
+        # Critic approves cand_0001
+        c_sub = call("begin_subagent", "orch-1", {"role": "critic"})
+        assert len(c_sub["frontier_snapshot"]["pending_critic_candidates"]) == 1
+        call(
+            "submit_critic_review",
+            c_sub["child_id"],
+            {
+                "candidate_id": cid,
+                "verdict": "approve",
+                "economic_plausibility": "strong",
+                "parsimony_assessment": "parsimonious",
+                "critique_summary": "6-node smoothed momentum with low turnover and stability.",
+            },
+        )
+
+        # Orchestrator publishes cand_0001 to Outbox
+        pub = call("publish_generation_survivors", "orch-1", {"candidate_ids": [cid]})
+        assert len(pub["published"]) == 1
+
+        # Independent Evaluator runs on full snapshot
+        ev_zone1 = IndependentEvaluator(
+            full_snapshot_path=built.snapshots["full"].path,
+            protocol=full_proto,
+            epoch=epoch,
+            outbox_dir=ipc / "outbox",
+            feedback_dir=ipc / "feedback",
+            owner_private_dir=tmp_path / "eval_private_1",
+        )
+        released_1 = ev_zone1.poll_once()
+        assert len(released_1) == 1
+        rep1 = released_1[0]
+        assert set(rep1.keys()) == {
+            "schema",
+            "visibility",
+            "candidate_id",
+            "ast_hash",
+            "protocol_id",
+            "full_snapshot_id",
+            "evaluated_at",
+            "tier",
+            "reason_codes",
+            "diagnostic_flags",
+        }
+
+        # STRICT W3 ZERO-LEAK AUDIT (Invariant 6):
+        # Perturb ALL W3 holdout prices drastically in a second full snapshot and re-evaluate!
+        perturbed_panel = full_data.panel.with_columns(
+            pl.when(pl.col(DATE) >= epoch.W3.start)
+            .then(pl.col("close") * 0.35)
+            .otherwise(pl.col("close"))
+            .alias("close")
+        )
+        pert_snap = write_snapshot(
+            tmp_path / "snapshots_pert/full",
+            "full",
+            full_data.__class__(
+                panel=perturbed_panel,
+                membership=full_data.membership,
+                calendar=full_data.calendar,
+            ),
+            full_source,
+        )
+        ipc2 = tmp_path / "ipc2"
+        (ipc2 / "outbox").mkdir(parents=True)
+        (ipc2 / "outbox" / f"{cid}.json").write_bytes((ipc / "outbox" / f"{cid}.json").read_bytes())
+        ev_zone2 = IndependentEvaluator(
+            full_snapshot_path=pert_snap.path,
+            protocol=full_proto,
+            epoch=epoch,
+            outbox_dir=ipc2 / "outbox",
+            feedback_dir=ipc2 / "feedback",
+            owner_private_dir=tmp_path / "eval_private_2",
+        )
+        rep2 = ev_zone2.poll_once()[0]
+
+        # Released tier, reason_codes, and diagnostic_flags are 100% IDENTICAL despite W3 crash!
+        assert rep1["tier"] == rep2["tier"]
+        assert rep1["reason_codes"] == rep2["reason_codes"]
+        assert rep1["diagnostic_flags"] == rep2["diagnostic_flags"]
+        # While Owner-only private W3 records capture the difference!
+        own1 = json.loads((tmp_path / f"eval_private_1/owner_evidence/{cid}.json").read_text())
+        own2 = json.loads((tmp_path / f"eval_private_2/owner_evidence/{cid}.json").read_text())
+        assert (
+            own1["windows"]["W3_HOLDOUT_OWNER_ONLY"]["factor"]["rankic_mean"]
+            != own2["windows"]["W3_HOLDOUT_OWNER_ONLY"]["factor"]["rankic_mean"]
+        )
+
+        # Sync feedback back into ShareInfo Archive for Generation 2!
+        status1 = call("archive_status", "orch-1")
+        assert (
+            status1["frontier"]["niche_elites"][sub_res["niche_key"]]["eval_tier"] == rep1["tier"]
+        )
+
+
+def test_multi_route_guard_pre_http_timeout_recovery_and_sublimit(tmp_path: Path) -> None:
+    roles_yaml = Path("configs/evo/roles.yaml")
+    if not roles_yaml.exists():
+        roles_yaml = Path(__file__).resolve().parents[2] / "configs/evo/roles.yaml"
+    roles_cfg = load_evo_roles_config(roles_yaml)
+
+    policy = BudgetPolicy(
+        total_micro_cny=200_000_000,
+        carry_micro_cny=100_000_000,
+        carry_requests=500,
+        carry_source_sha256="0" * 64,
+        package_micro_cny=100_000_000,
+        input_micro_cny_per_token=2,
+        output_micro_cny_per_token=3,
+        provider_context_tokens=131072,
+        provider_max_output_tokens=16384,
+        concurrency=4,
+        max_requests_per_step=20,
+    )
+    base_ledger = Ledger(tmp_path / "spend.sqlite3", policy)
+    evo_ledger = StageASpendLedger(
+        base_ledger, roles_cfg, "unit-test-camp", sublimit_micro_cny=5_000_000
+    )
+
+    attempts = {"n": 0}
+
+    def transport_handler(request: httpx.Request) -> httpx.Response:
+        attempts["n"] += 1
+        # Simulate transient ConnectTimeout on attempt 1, then succeed on attempt 2!
+        if attempts["n"] == 1:
+            raise httpx.ConnectTimeout("simulated transient TCP timeout")
+        req_body = json.loads(request.content)
+        model = req_body["model"]
+        sse_lines = [
+            "data: "
+            + json.dumps(
+                {
+                    "id": "chat-1",
+                    "model": model,
+                    "choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"}],
+                }
+            ),
+            "",
+            "data: "
+            + json.dumps(
+                {
+                    "id": "chat-1",
+                    "model": model,
+                    "choices": [],
+                    "usage": {
+                        "prompt_tokens": 1000,
+                        "completion_tokens": 200,
+                        "total_tokens": 1200,
+                        "prompt_tokens_details": {"cached_tokens": 600},
+                    },
+                }
+            ),
+            "",
+            "data: [DONE]",
+            "",
+        ]
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=("\n".join(sse_lines)).encode("utf-8"),
+        )
+
+    proxy = MultiRouteGuardProxy(
+        ledger=evo_ledger,
+        wire_dir=tmp_path / "wire",
+        allowed_models={"glm-5.4", "glm-5.3-flash", "deepseek-reasoner"},
+        allowed_tools={"archive_status"},
+        credentials={"ZAI_CODING_CN_API_KEY": "fake-glm-key", "DEEPSEEK_API_KEY": "fake-ds-key"},
+        http_client_factory=lambda: httpx.Client(transport=httpx.MockTransport(transport_handler)),
+        bind_server=False,
+    )
+    if True:
+        # 1. GLM-5.4 call recovers from transient ConnectTimeout and settles cleanly!
+        st_54, body_54 = proxy.dispatch_inprocess(
+            json.dumps(
+                {"model": "glm-5.4", "messages": [{"role": "user", "content": "hi"}]}
+            ).encode(),
+            relay_key=proxy.local_key,
+            session_id="orch",
+        )
+        assert st_54 == 200
+        assert b"[DONE]" in body_54
+
+        # 2. GLM-5.3-Flash call in the SAME session/campaign also routes & settles cleanly!
+        st_fl, _ = proxy.dispatch_inprocess(
+            json.dumps(
+                {"model": "glm-5.3-flash", "messages": [{"role": "user", "content": "mutate"}]}
+            ).encode(),
+            relay_key=proxy.local_key,
+            session_id="worker-1",
+        )
+        assert st_fl == 200
+
+        # 3. DeepSeek Reasoner route also works seamlessly!
+        st_ds, _ = proxy.dispatch_inprocess(
+            json.dumps(
+                {"model": "deepseek-reasoner", "messages": [{"role": "user", "content": "review"}]}
+            ).encode(),
+            relay_key=proxy.local_key,
+            session_id="critic-1",
+        )
+        assert st_ds == 200
+
+        # 4. Unauthorized model is refused cleanly with 409 and 0 charge!
+        st_bad, _ = proxy.dispatch_inprocess(
+            json.dumps(
+                {"model": "gpt-4o", "messages": [{"role": "user", "content": "nope"}]}
+            ).encode(),
+            relay_key=proxy.local_key,
+            session_id="rogue",
+        )
+        assert st_bad == 409
+
+    summary = evo_ledger.stage_a_spend_summary()
+    assert summary["campaign_calls"] == 3
+    assert set(summary["by_model"].keys()) == {"glm-5.4", "glm-5.3-flash", "deepseek-reasoner"}
+    assert summary["campaign_cache_hit_rate"] == pytest.approx(0.6)
+
+
+def test_sanitize_lossless_json_eliminates_negative_zero() -> None:
+    import math
+
+    from qfh_evo.daemon import sanitize_lossless_json
+
+    payload = {"decay": {"10": -0.0, "5": -0.015}, "arr": [-0.0, float("nan"), float("inf"), 1.5]}
+    cleaned = sanitize_lossless_json(payload)
+    dumped = json.dumps(cleaned)
+    assert '"10": 0.0' in dumped
+    assert math.copysign(1.0, cleaned["decay"]["10"]) == 1.0
+    assert cleaned["arr"] == [0.0, None, None, 1.5]

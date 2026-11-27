@@ -1,12 +1,40 @@
 # Quant Factor Harness
 
-Current development is a bounded quant research harness built on **DeepSeek
-Harness (DSH)** in the existing [QFR repository](https://github.com/VegarGG/Evolutionary-Supervised-ShareInfo-Quant-Factor-Research-Agent-Team).
-DSH owns sessions, model/tool loops, the Models editor and native Agent Teams.
-QRH adds bounded data access, evidence, accounting and deterministic research
-calculations. The independent evaluator remains separate.
+Current development is a **Stage A Self-Evolving Orchestrator–Worker Quant Factor
+Research Framework** built on **DeepSeek Harness (DSH 0.2.2rc2)** and `qfr_core`
+in the existing [QFR repository](https://github.com/VegarGG/Evolutionary-Supervised-ShareInfo-Quant-Factor-Research-Agent-Team).
+DSH owns sessions, model/tool loops, subagent spawning and native Agent Teams.
+`qfh_evo` (`harness/src/qfh_evo/`) provides a warm loopback Research Daemon,
+protocol-locked Bounded `W0` Workbench (`validate_dsl` + `evaluate_w0_bounded`),
+MAP-Elites ShareInfo Evolutionary Archive, heterogeneous multi-model routing
+(`GLM-5.4` Orchestrator/Critic + `GLM-5.3-Flash` Factor Workers, with `DeepSeek`
+`deepseek-reasoner` / `deepseek-chat` profiles built in), and an independent
+pull-only `W1/W2/W3` evaluator releasing enum verdicts only.
 
-The [November 26 formula-description trial](docs/harness/FORMULA_MATRIX_2026-11-26.md)
+See the [Stage A Evolutionary Architecture & Live Campaign Report](docs/harness/STAGE_A_EVOLUTION_2026-11-26.md)
+for full design details, cached dataset SHA-256 digests (`csi300_s1` 30-stock
+CSI300 subset and `cn_etf_e1` 20-ETF Chinese industry universe, plus
+`RiceQuantEtfConnector` and `IfindEtfConnector`), multi-generation lineage, and
+accounting:
+
+- **Offline checks**: 62 harness unit tests, 714 core/ingest/metric/workbench
+  tests, and a 2-generation native DSH SDK smoke test (`evo_offline_smoke.py`)
+  pass with zero network access.
+- **Live multi-generation evolutionary runs**: 203 of 204 live requests settled
+  cleanly across `stage-a-canary-s1`, `stage-a-csi300-s1-3gen` (3 generations on
+  30 CSI300 stocks, `72.29%` cache hit rate, evolving `cand_0006`
+  `Rank((-Mean((($high-$low)/$close),20)))` to **`w1_pass`** out-of-sample), and
+  `stage-a-etf-e1-3gen` / `stage-a-etf-e1-3gen-v2` (3 generations on 20 Chinese
+  industry ETFs including two-parent `crossover` candidates and out-of-sample
+  regime-shift filtering).
+- **Cumulative shared ledger (`.qfh-private/campaign/spend.sqlite3`)**: **742**
+  recorded calls (`0` pending), **118.849826 CNY** accounted, **14.633400 CNY**
+  reserved, and **66.516774 CNY** unreserved under the unchanged **200.00 CNY**
+  ceiling (**16.647489 CNY** used/reserved of the **50.00 CNY** Stage A sublimit).
+
+Earlier pre-overhaul prose-equivalence trials are archived at tag
+`archive/formula-matrix-paused-2026-11-26` (`harness/archive/`). The
+[November 26 formula-description trial](docs/harness/FORMULA_MATRIX_2026-11-26.md)
 compares fixed and adaptive DSH workflows on GLM 5.3 Flash and GLM 5.4 with
 maximum effort. The selected inspection supplies both the equation and its
 written explanation. The trial checks those against the executed specification

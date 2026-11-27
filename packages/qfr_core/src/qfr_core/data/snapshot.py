@@ -36,7 +36,7 @@ SNAPSHOT_FORMAT: Final = "qfr-snapshot/1"
 MANIFEST: Final = "manifest.json"
 CURRENT: Final = "current.json"
 Zone = Literal["full", "research"]
-Source = Literal["synthetic", "cn"]
+Source = Literal["synthetic", "cn", "cn_etf"]
 _HASH = r"^[0-9a-f]{64}$"
 _CHUNK = 1 << 20
 
