@@ -101,15 +101,31 @@ def build_csi300_subset_snapshots(
 ) -> BuildResult:
     """Build or reuse full + research (W0) snapshots for a CSI300 subset."""
     zones = ZoneDirs.under(work_dir / "snapshots")
+    archive_sha = file_sha256(archive_path)
+    start_bound = epoch.W0.start - timedelta(days=warmup_calendar_days)
     try:
         full_snap = read_snapshot(current_snapshot(zones.full), verify=True)
         res_snap = read_snapshot(current_snapshot(zones.research), verify=True)
-        if full_snap.manifest.source_details.get("subset_size") == subset_size:
+        rw = res_snap.manifest.research_window
+        w3_match = (
+            full_snap.manifest.date_range.end == epoch.W3.end if epoch.W3.end is not None else True
+        )
+        if (
+            full_snap.manifest.archive_sha256 == archive_sha
+            and full_snap.manifest.source_details.get("subset_size") == subset_size
+            and full_snap.manifest.source_details.get("seed") == seed
+            and full_snap.manifest.source_details.get("asof_selection_date")
+            == epoch.W0.start.isoformat()
+            and res_snap.manifest.research_cutoff == epoch.W0.end
+            and rw is not None
+            and rw.start == epoch.W0.start
+            and rw.end == epoch.W0.end
+            and full_snap.manifest.date_range.start >= start_bound
+            and w3_match
+        ):
             return BuildResult({"full": full_snap, "research": res_snap})
     except Exception:
         pass
-
-    archive_sha = file_sha256(archive_path)
     extracted = work_dir / "extracted" / archive_sha
     if not extracted.is_dir():
         staging = extracted.with_name(f".{archive_sha}.{uuid.uuid4().hex}")

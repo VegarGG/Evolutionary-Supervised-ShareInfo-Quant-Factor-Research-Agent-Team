@@ -223,3 +223,58 @@ def test_cn_etf_requires_pinned_public_provider_and_fails_closed(
     with pytest.raises(EtfIngestError, match="simulated Tencent failure"):
         build_cn_etf_snapshots(tmp_path / "w2", epoch, provider="public_tencent", symbols=symbols)
     assert eastmoney_called["n"] == 0
+
+
+def test_cn_etf_rebuilds_when_epoch_cutoff_or_symbols_change(tmp_path: Path) -> None:
+    days = _trading_days(date(2022, 1, 3), 340)
+    symbols = [f"SH5128{i:02d}" for i in range(18)]
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        klines = [f"{d.isoformat()},1.0,1.0,1.01,0.99,100000,100000" for d in days]
+        return httpx.Response(200, json={"data": {"klines": klines}})
+
+    obs = fetch_public_eastmoney_etf_bars(
+        symbols,
+        days[0],
+        days[-1],
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        pause_seconds=0,
+    )
+    work_dir = tmp_path / "etf_work"
+    save_etf_bundle(obs, work_dir / "etf-raw-cache", "public_eastmoney", days[0], days[-1], symbols)
+
+    ep1 = _epoch()
+    built1 = build_cn_etf_snapshots(
+        work_dir, ep1, provider="public_cache", symbols=symbols, warmup_calendar_days=60
+    )
+    res1 = open_research_snapshot(built1.snapshots["research"].path)
+    assert res1.manifest.research_cutoff == ep1.W0.end
+    assert built1.snapshots["full"].manifest.source_details["etf_count"] == 18
+    assert res1.panel().get_column("instrument").n_unique() == 18
+
+    # Calling again with unchanged epoch/symbols reuses exact snapshot ID.
+    built_same = build_cn_etf_snapshots(
+        work_dir, ep1, provider="public_cache", symbols=symbols, warmup_calendar_days=60
+    )
+    assert built_same.snapshots["research"].snapshot_id == built1.snapshots["research"].snapshot_id
+
+    # Moving W0 cutoff earlier and narrowing symbols MUST rebuild (never leak old W0 cutoff!).
+    ep2 = EpochConfig(
+        epoch_id="test_etf_epoch_earlier",
+        version="1",
+        W0=WindowConfig(start=date(2022, 3, 1), end=date(2022, 5, 20)),
+        W1=WindowConfig(start=date(2022, 6, 10), end=date(2022, 9, 30)),
+        W2=WindowConfig(start=date(2022, 10, 20), end=date(2023, 1, 20)),
+        W3=WindowConfig(start=date(2023, 2, 6), end=date(2023, 4, 28)),
+        embargo_trading_days=10,
+    )
+    sub_symbols = symbols[:15]
+    built2 = build_cn_etf_snapshots(
+        work_dir, ep2, provider="public_cache", symbols=sub_symbols, warmup_calendar_days=60
+    )
+    res2 = open_research_snapshot(built2.snapshots["research"].path)
+    assert res2.snapshot_id != res1.snapshot_id
+    assert res2.manifest.research_cutoff == date(2022, 5, 20)
+    assert res2.panel().get_column("date").max() <= date(2022, 5, 20)
+    assert built2.snapshots["full"].manifest.source_details["etf_count"] == 15
+    assert res2.panel().get_column("instrument").n_unique() == 15

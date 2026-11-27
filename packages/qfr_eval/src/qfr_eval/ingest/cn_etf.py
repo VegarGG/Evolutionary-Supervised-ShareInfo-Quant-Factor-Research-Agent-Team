@@ -608,16 +608,6 @@ def build_cn_etf_snapshots(
     zones = ZoneDirs.under(work_dir / "snapshots")
     cache_dir = work_dir / "etf-raw-cache"
     target_symbols = sorted(symbols or [code for code, _ in DEFAULT_INDUSTRY_ETFS])
-
-    if provider == "public_cache":
-        try:
-            full_snap = read_snapshot(current_snapshot(zones.full), verify=True)
-            res_snap = read_snapshot(current_snapshot(zones.research), verify=True)
-            if full_snap.manifest.source == "cn_etf":
-                return BuildResult({"full": full_snap, "research": res_snap})
-        except Exception:
-            pass
-
     start = epoch.W0.start - timedelta(days=warmup_calendar_days)
     end = epoch.W3.end or date(2026, 10, 30)
 
@@ -663,10 +653,47 @@ def build_cn_etf_snapshots(
     else:
         raise EtfIngestError(f"unsupported ETF provider mode: {provider}")
 
+    missing_syms = sorted(set(target_symbols) - set(manifest.symbols))
+    if missing_syms:
+        raise EtfIngestError(f"ETF bundle is missing requested symbols: {missing_syms}")
+    if date.fromisoformat(manifest.start_date) > epoch.W0.start:
+        raise EtfIngestError(
+            f"ETF bundle start {manifest.start_date} is after W0.start {epoch.W0.start}"
+        )
+    if date.fromisoformat(manifest.end_date) < epoch.W0.end:
+        raise EtfIngestError(f"ETF bundle end {manifest.end_date} precedes W0.end {epoch.W0.end}")
+
+    observations = observations.filter(
+        pl.col(INSTRUMENT).is_in(target_symbols) & (pl.col(DATE) >= start) & (pl.col(DATE) <= end)
+    )
+    if observations.is_empty():
+        raise EtfIngestError("no ETF observations match the requested symbols and epoch window")
+
+    obs_min_date = observations.get_column(DATE).min()
+    obs_max_date = observations.get_column(DATE).max()
+    try:
+        full_snap = read_snapshot(current_snapshot(zones.full), verify=True)
+        res_snap = read_snapshot(current_snapshot(zones.research), verify=True)
+        rw = res_snap.manifest.research_window
+        if (
+            full_snap.manifest.source == "cn_etf"
+            and full_snap.manifest.source_details.get("provider") == manifest.provider
+            and full_snap.manifest.source_details.get("instruments") == target_symbols
+            and res_snap.manifest.research_cutoff == epoch.W0.end
+            and rw is not None
+            and rw.start == epoch.W0.start
+            and rw.end == epoch.W0.end
+            and full_snap.manifest.date_range.start == obs_min_date
+            and full_snap.manifest.date_range.end == obs_max_date
+        ):
+            return BuildResult({"full": full_snap, "research": res_snap})
+    except Exception:
+        pass
+
     bundle_sha = hashlib.sha256(
         canonical_json(manifest.model_dump(mode="json")).encode()
     ).hexdigest()
     data, source = observations_to_snapshot_data(
-        observations, bundle_sha, manifest.provider, manifest.symbols
+        observations, bundle_sha, manifest.provider, target_symbols
     )
     return build_zones(zones, data, source, epoch, ["full", "research"])
