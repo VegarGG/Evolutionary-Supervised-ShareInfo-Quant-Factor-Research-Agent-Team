@@ -1,0 +1,27 @@
+{
+  "common_package_hash_excluding_workflow_model_and_identifiers": "fb0f06a2c862592f9eea30ccef48325e3129c9e0c571a558c94a284ef1384ad8",
+  "four_package_hashes": {
+    "formula-53flash-adaptive": "dca7dfa9b0971ac957f3bd85ff3adb4248f9daba0ccc2e385fdbc5d8fd3ce1cb",
+    "formula-53flash-fixed": "0e01a8ce3f94acfe97d2866171cbbdcd426609020955b4796a75cd0d43da1400",
+    "formula-54-adaptive": "94390bdb24cfbcdaacab5cf81289833fee19ff60488d4a366909bc6cce13f14f",
+    "formula-54-fixed": "81186fcb130d0cc7c1d9ef26c34bdc46f882962c55fd541b8445d747e70b5eb8"
+  },
+  "private_frozen_plan_sha256": "29c1c564dec1baec3b3bc979c81ef41bb8405e8ead263bd355a53995b4c1c77c",
+  "root_prompt_sha256": "a86e2033c531590b9bcacd6a46d27eb970aaca3755f00919694cad5e81076298",
+  "root_prompt_matches_November_17": true,
+  "data_sha256": "59e8033ec2271d70dba9d22390dd865edbb7aec08c73424b4a62b5c8054fcbf8",
+  "symbols": [
+    "601318.XSHG",
+    "600036.XSHG",
+    "300750.XSHE"
+  ],
+  "range": [
+    "2026-05-06",
+    "2026-07-31"
+  ],
+  "rows": 186,
+  "total_request_limit": 36,
+  "supervisor_work_limit": 12,
+  "worker_work_limit": 6,
+  "output_token_limit": 32768
+}

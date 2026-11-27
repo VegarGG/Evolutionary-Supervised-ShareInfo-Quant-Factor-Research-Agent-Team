@@ -1115,3 +1115,7 @@ The three requested reporting contracts pass; general semantics and the complete
 clean-report/core gate remain provisional. Next verify complete definition binding
 and assignment/schema consistency before independently attaching evolution and
 released-report matching. Evidence: `docs/harness/TYPED_EVIDENCE_2026-11-17.md`.
+
+## 2026-11-26 — Formula descriptions and owner pause
+
+Bind the displayed formula and its prose to the selected executable inspection. The native GLM 5.4 profile requires an explicit Zhipu effort mapping. The owner paused all paid admissions after the Flash arms consumed 1,283,905 tokens. Keep the original ledger, both historical reservations, partial adaptive evidence and both unstarted 5.4 arms. The shared empty provider allowlist rejects new requests while allowing in-flight settlement. [Trial and shutdown record](harness/FORMULA_MATRIX_2026-11-26.md)

@@ -1,0 +1,493 @@
+{
+  "body": {
+    "acceptance": "pending_exact_report_review_and_independent_audit",
+    "calculation_provenance": {
+      "engine": "deterministic_host",
+      "inspection_id": "b1fade00f06a8b259831e626d11df48b6d0e437187d03cd285de7bf5a400d105",
+      "readers_are_not_calculation_authors": true,
+      "requested_by": "author-2"
+    },
+    "candidate_id": "e76523026c8ed3158ea4541ba8b7f78d4ecaa3869f0ea07acd5229124d08e26d",
+    "comparisons": [
+      {
+        "cohort": "paired_eligible_symbol_dates",
+        "direction_right_vs_left": "increased",
+        "left_by_symbol": {
+          "300750.XSHE": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 0.042777151396309596
+          },
+          "600036.XSHG": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 0.027943663754569577
+          },
+          "601318.XSHG": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 0.0402658932201447
+          }
+        },
+        "left_candidate_id": "8943057c51f0312367de66164d05cf42fb10f8b99c138c65d1824933d6d7bc4b",
+        "left_spec_sha256": "04da402a12a8bf7842f8c6c4f0fdd72b5016e5343195510f0e84f80a1a9c07e3",
+        "left_value": 0.014833487641740018,
+        "limits": "Descriptive only. Absolute SD ranges depend on score scaling. Unequal cohorts confound specification and sample changes. Neither measure establishes comparability, superiority, alpha or a change of physical units.",
+        "measure": "score_sd_max_minus_min",
+        "reference": "b1fade00f06a8b259831e626d11df48b6d0e437187d03cd285de7bf5a400d105/paired_eligible_symbol_dates.score_sd_max_minus_min",
+        "right_by_symbol": {
+          "300750.XSHE": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 1.125523331799228
+          },
+          "600036.XSHG": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 1.7404777088984507
+          },
+          "601318.XSHG": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 1.5579151612791153
+          }
+        },
+        "right_inspection_id": "b1fade00f06a8b259831e626d11df48b6d0e437187d03cd285de7bf5a400d105",
+        "right_spec_sha256": "4216e2638a1fd0bbfbb9b385ef2cc18a99e6208e18da8b35b3aac630c9aa6053",
+        "right_value": 0.6149543770992227,
+        "same_observations": true
+      },
+      {
+        "cohort": "paired_eligible_symbol_dates",
+        "direction_right_vs_left": "increased",
+        "left_by_symbol": {
+          "300750.XSHE": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 0.042777151396309596
+          },
+          "600036.XSHG": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 0.027943663754569577
+          },
+          "601318.XSHG": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 0.0402658932201447
+          }
+        },
+        "left_candidate_id": "8943057c51f0312367de66164d05cf42fb10f8b99c138c65d1824933d6d7bc4b",
+        "left_spec_sha256": "04da402a12a8bf7842f8c6c4f0fdd72b5016e5343195510f0e84f80a1a9c07e3",
+        "left_value": 1.5308354613776916,
+        "limits": "Descriptive only. Absolute SD ranges depend on score scaling. Unequal cohorts confound specification and sample changes. Neither measure establishes comparability, superiority, alpha or a change of physical units.",
+        "measure": "score_sd_max_over_min",
+        "reference": "b1fade00f06a8b259831e626d11df48b6d0e437187d03cd285de7bf5a400d105/paired_eligible_symbol_dates.score_sd_max_over_min",
+        "right_by_symbol": {
+          "300750.XSHE": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 1.125523331799228
+          },
+          "600036.XSHG": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 1.7404777088984507
+          },
+          "601318.XSHG": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 1.5579151612791153
+          }
+        },
+        "right_inspection_id": "b1fade00f06a8b259831e626d11df48b6d0e437187d03cd285de7bf5a400d105",
+        "right_spec_sha256": "4216e2638a1fd0bbfbb9b385ef2cc18a99e6208e18da8b35b3aac630c9aa6053",
+        "right_value": 1.5463719495855985,
+        "same_observations": true
+      },
+      {
+        "cohort": "each_spec_eligible_symbol_dates",
+        "direction_right_vs_left": "increased",
+        "left_by_symbol": {
+          "300750.XSHE": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 0.042777151396309596
+          },
+          "600036.XSHG": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 0.027943663754569577
+          },
+          "601318.XSHG": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 0.0402658932201447
+          }
+        },
+        "left_candidate_id": "8943057c51f0312367de66164d05cf42fb10f8b99c138c65d1824933d6d7bc4b",
+        "left_spec_sha256": "04da402a12a8bf7842f8c6c4f0fdd72b5016e5343195510f0e84f80a1a9c07e3",
+        "left_value": 0.014833487641740018,
+        "limits": "Descriptive only. Absolute SD ranges depend on score scaling. Unequal cohorts confound specification and sample changes. Neither measure establishes comparability, superiority, alpha or a change of physical units.",
+        "measure": "score_sd_max_minus_min",
+        "reference": "b1fade00f06a8b259831e626d11df48b6d0e437187d03cd285de7bf5a400d105/each_spec_eligible_symbol_dates.score_sd_max_minus_min",
+        "right_by_symbol": {
+          "300750.XSHE": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 1.125523331799228
+          },
+          "600036.XSHG": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 1.7404777088984507
+          },
+          "601318.XSHG": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 1.5579151612791153
+          }
+        },
+        "right_inspection_id": "b1fade00f06a8b259831e626d11df48b6d0e437187d03cd285de7bf5a400d105",
+        "right_spec_sha256": "4216e2638a1fd0bbfbb9b385ef2cc18a99e6208e18da8b35b3aac630c9aa6053",
+        "right_value": 0.6149543770992227,
+        "same_observations": true
+      },
+      {
+        "cohort": "each_spec_eligible_symbol_dates",
+        "direction_right_vs_left": "increased",
+        "left_by_symbol": {
+          "300750.XSHE": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 0.042777151396309596
+          },
+          "600036.XSHG": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 0.027943663754569577
+          },
+          "601318.XSHG": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 0.0402658932201447
+          }
+        },
+        "left_candidate_id": "8943057c51f0312367de66164d05cf42fb10f8b99c138c65d1824933d6d7bc4b",
+        "left_spec_sha256": "04da402a12a8bf7842f8c6c4f0fdd72b5016e5343195510f0e84f80a1a9c07e3",
+        "left_value": 1.5308354613776916,
+        "limits": "Descriptive only. Absolute SD ranges depend on score scaling. Unequal cohorts confound specification and sample changes. Neither measure establishes comparability, superiority, alpha or a change of physical units.",
+        "measure": "score_sd_max_over_min",
+        "reference": "b1fade00f06a8b259831e626d11df48b6d0e437187d03cd285de7bf5a400d105/each_spec_eligible_symbol_dates.score_sd_max_over_min",
+        "right_by_symbol": {
+          "300750.XSHE": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 1.125523331799228
+          },
+          "600036.XSHG": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 1.7404777088984507
+          },
+          "601318.XSHG": {
+            "count": 57,
+            "dates_sha256": "a02399b99041e3975e7e20236c65e339f65ad20eab490b4fd05a8bb56de20020",
+            "sample_sd": 1.5579151612791153
+          }
+        },
+        "right_inspection_id": "b1fade00f06a8b259831e626d11df48b6d0e437187d03cd285de7bf5a400d105",
+        "right_spec_sha256": "4216e2638a1fd0bbfbb9b385ef2cc18a99e6208e18da8b35b3aac630c9aa6053",
+        "right_value": 1.5463719495855985,
+        "same_observations": true
+      }
+    ],
+    "definition": {
+      "availability_rule": "Use only observed closes at or before signal close t. Current historical download is not a vintage archive.",
+      "execution_rule": "No earlier than next observed close after t; last-row signal has no execution observation. No tradability or performance claim.",
+      "expression": "1 * (close[t]/close[t-5] - 1) / (sample_sd(last 5 one-observation simple returns) * sqrt(5))",
+      "hypothesis": "Model hypothesis appears separately below; it is not a computed result.",
+      "input_units": "Unadjusted close in CNY/share; simple returns and final score dimensionless.",
+      "name": "Trailing close-return research candidate",
+      "signal_rule": "Signal after close t; require 6 trailing observations, positive volatility when normalized. No extra return-magnitude eligibility exclusion.",
+      "universe": "601318.XSHG, 600036.XSHG, 300750.XSHE; fixed convenience sample, not a point-in-time universe."
+    },
+    "facts": {
+      "changed_rows_from_initial": 171,
+      "data_snapshot_sha256": "59e8033ec2271d70dba9d22390dd865edbb7aec08c73424b4a62b5c8054fcbf8",
+      "limits": [
+        "Development sample only; this inspected data cannot become an untouched holdout.",
+        "An available next observed close does not establish tradability, fills or transaction costs.",
+        "Raw return and volatility-normalized return are both dimensionless; scaling changes magnitude, not units.",
+        "No forward labels, returns after execution, alpha, causality or superiority were measured.",
+        "Unadjusted historical closes are not vintage data or evidence of corporate actions.",
+        "The observed-date sample is neither an exchange calendar nor a representative market universe."
+      ],
+      "metrics": {
+        "300750.XSHE.additional_exclusions": {
+          "unit": "count",
+          "value": 0
+        },
+        "300750.XSHE.closes_required_per_signal": {
+          "unit": "count",
+          "value": 6
+        },
+        "300750.XSHE.eligible_signals": {
+          "unit": "count",
+          "value": 57
+        },
+        "300750.XSHE.maximum_absolute_score": {
+          "unit": "dimensionless",
+          "value": 2.8474019795499386
+        },
+        "300750.XSHE.mean_absolute_score": {
+          "unit": "dimensionless",
+          "value": 0.9075255057621842
+        },
+        "300750.XSHE.mean_score": {
+          "unit": "dimensionless",
+          "value": -0.3889859692838746
+        },
+        "300750.XSHE.observed_closes": {
+          "unit": "count",
+          "value": 62
+        },
+        "300750.XSHE.sample_sd_score": {
+          "unit": "dimensionless",
+          "value": 1.125523331799228
+        },
+        "300750.XSHE.signals_with_next_observed_close": {
+          "unit": "count",
+          "value": 56
+        },
+        "300750.XSHE.warmup_exclusions": {
+          "unit": "count",
+          "value": 5
+        },
+        "600036.XSHG.additional_exclusions": {
+          "unit": "count",
+          "value": 0
+        },
+        "600036.XSHG.closes_required_per_signal": {
+          "unit": "count",
+          "value": 6
+        },
+        "600036.XSHG.eligible_signals": {
+          "unit": "count",
+          "value": 57
+        },
+        "600036.XSHG.maximum_absolute_score": {
+          "unit": "dimensionless",
+          "value": 5.702067932208772
+        },
+        "600036.XSHG.mean_absolute_score": {
+          "unit": "dimensionless",
+          "value": 1.3331174811923054
+        },
+        "600036.XSHG.mean_score": {
+          "unit": "dimensionless",
+          "value": -0.28153524939007035
+        },
+        "600036.XSHG.observed_closes": {
+          "unit": "count",
+          "value": 62
+        },
+        "600036.XSHG.sample_sd_score": {
+          "unit": "dimensionless",
+          "value": 1.7404777088984507
+        },
+        "600036.XSHG.signals_with_next_observed_close": {
+          "unit": "count",
+          "value": 56
+        },
+        "600036.XSHG.warmup_exclusions": {
+          "unit": "count",
+          "value": 5
+        },
+        "601318.XSHG.additional_exclusions": {
+          "unit": "count",
+          "value": 0
+        },
+        "601318.XSHG.closes_required_per_signal": {
+          "unit": "count",
+          "value": 6
+        },
+        "601318.XSHG.eligible_signals": {
+          "unit": "count",
+          "value": 57
+        },
+        "601318.XSHG.maximum_absolute_score": {
+          "unit": "dimensionless",
+          "value": 6.13450098317669
+        },
+        "601318.XSHG.mean_absolute_score": {
+          "unit": "dimensionless",
+          "value": 1.0086452887733148
+        },
+        "601318.XSHG.mean_score": {
+          "unit": "dimensionless",
+          "value": -0.40783855957329596
+        },
+        "601318.XSHG.observed_closes": {
+          "unit": "count",
+          "value": 62
+        },
+        "601318.XSHG.sample_sd_score": {
+          "unit": "dimensionless",
+          "value": 1.5579151612791153
+        },
+        "601318.XSHG.signals_with_next_observed_close": {
+          "unit": "count",
+          "value": 56
+        },
+        "601318.XSHG.warmup_exclusions": {
+          "unit": "count",
+          "value": 5
+        }
+      },
+      "schema": "qfh.descriptive-facts.v1",
+      "scope": {
+        "corporate_actions": "not_identified",
+        "data_use": "development_only",
+        "performance": "not_evaluated",
+        "superiority": "not_established"
+      },
+      "score_rows_sha256": "da56b5ab5298cf6db54017cbb6b422a3d8b828a39815d6996782918f16afa649",
+      "spec": {
+        "direction": 1,
+        "lookback": 5,
+        "max_absolute_daily_return": null,
+        "normalization": "realized_volatility",
+        "volatility_window": 5
+      },
+      "spec_sha256": "4216e2638a1fd0bbfbb9b385ef2cc18a99e6208e18da8b35b3aac630c9aa6053",
+      "timing": {
+        "costs": "not_measured",
+        "earliest_price_observation": "next_observed_close",
+        "fills": "not_measured",
+        "future_evaluation_label": "from_execution_close_to_later_horizon_close",
+        "signal": "after_observed_close_t",
+        "tradability": "not_established"
+      },
+      "units": {
+        "close": "CNY/share",
+        "normalized_return": "dimensionless",
+        "raw_return": "dimensionless",
+        "score": "dimensionless"
+      }
+    },
+    "facts_sha256": "d36c6373418c7b8b4dad1f4e3d1f91c454a758c331a3710ea8c68e8de7bee374",
+    "formula": {
+      "description": "Multiply the simple close-to-close return over 5 observed intervals by 1. Divide by the product of the sample standard deviation of the last 5 one-observation simple returns and the square root of the return lookback (5).",
+      "expression": "1 * (close[t]/close[t-5] - 1) / (sample_sd(last 5 one-observation simple returns) * sqrt(5))",
+      "schema": "qfh.formula.v1",
+      "spec_sha256": "4216e2638a1fd0bbfbb9b385ef2cc18a99e6208e18da8b35b3aac630c9aa6053"
+    },
+    "model_proposal": {
+      "basis_review_id": null,
+      "citations": [
+        {
+          "evidence_id": "price_profile",
+          "quote": "\"sample_sd_one_observation_return\": 0.02520900080828789"
+        },
+        {
+          "evidence_id": "price_profile",
+          "quote": "\"sample_sd_one_observation_return\": 0.012242446444137979"
+        },
+        {
+          "evidence_id": "source_contract",
+          "quote": "Normalization divides the trailing return by trailing daily-return SD times sqrt(lookback); this does not make an annual Sharpe ratio or remove systematic risk."
+        },
+        {
+          "evidence_id": "research_contract",
+          "quote": "Descriptive score differences cannot establish superiority."
+        },
+        {
+          "evidence_id": "research_contract",
+          "quote": "A coherent retention or inconclusive proposal is allowed."
+        },
+        {
+          "evidence_id": "source_contract",
+          "quote": "Close-only jumps cannot identify corporate actions."
+        }
+      ],
+      "comparison_refs": [
+        "b1fade00f06a8b259831e626d11df48b6d0e437187d03cd285de7bf5a400d105/paired_eligible_symbol_dates.score_sd_max_minus_min",
+        "b1fade00f06a8b259831e626d11df48b6d0e437187d03cd285de7bf5a400d105/paired_eligible_symbol_dates.score_sd_max_over_min",
+        "b1fade00f06a8b259831e626d11df48b6d0e437187d03cd285de7bf5a400d105/each_spec_eligible_symbol_dates.score_sd_max_minus_min",
+        "b1fade00f06a8b259831e626d11df48b6d0e437187d03cd285de7bf5a400d105/each_spec_eligible_symbol_dates.score_sd_max_over_min"
+      ],
+      "decisions": [
+        {
+          "disposition": "adopt",
+          "finding_id": "417948fdd25b6c5b466a4ce0001ae35542aad347feceaacbe8bdc52ab28fdcf6",
+          "reason": "Adopted as a standing coverage constraint: warmup-only exclusions, identical cohort dates and short history bounds interpretation, and next-close counts remain no tradability evidence."
+        },
+        {
+          "disposition": "adopt",
+          "finding_id": "d95ca148a70bf6aa3eaea88ae4edd1954d62b15ef6ea5848a07c71b37588a360",
+          "reason": "Adopted as an applicability bound: unadjusted, current-snapshot closes; no corporate-action or suspension inference is drawn, and no return-magnitude exclusion is imposed."
+        },
+        {
+          "disposition": "adopt",
+          "finding_id": "9ce3852acc4ed06eb7230c2ff0656e014f0d50e3abc6c3b41942da04e5b7e8f3",
+          "reason": "Adopted: mixed, sample-specific mean-sign patterns keep both continuation and reversal readings open; retention avoids treating descriptive sign changes as directional evidence."
+        },
+        {
+          "disposition": "reject",
+          "finding_id": "6825da5f5fa4e0bec5f4d2cb8e94d5b66a6a2e2ad5176f33ffed1916a0d7e377",
+          "reason": "Inspected as the sole motivated alternative; the rendered paired comparisons do not observe the predicted comparable cross-symbol scaling, so adoption is rejected and the question stays open."
+        }
+      ],
+      "facts_sha256": "d36c6373418c7b8b4dad1f4e3d1f91c454a758c331a3710ea8c68e8de7bee374",
+      "hypothesis": {
+        "fact_refs": [
+          "spec",
+          "scope",
+          "timing",
+          "units",
+          "300750.XSHE.sample_sd_score",
+          "600036.XSHG.sample_sd_score",
+          "601318.XSHG.sample_sd_score",
+          "300750.XSHE.mean_score",
+          "600036.XSHG.mean_score",
+          "601318.XSHG.mean_score"
+        ],
+        "text": "Retained research hypothesis: a positively signed trailing raw close return over the assigned short lookback expresses each symbol's recent direction computed only from observed closes at or before the signal close, with execution no earlier than the next observed close; usefulness, direction and tradability remain unproven and are reserved for later independent evaluation. The observed return profiles differ materially in per-observation dispersion across the convenience sample, which motivated the recorded volatility-scaling hypothesis; because the rendered comparison of that inspected alternative does not observe the predicted comparable cross-symbol scaling, the scaling is not adopted here. Mean score signs are sample-specific and mixed in this window, so both continuation and reversal readings stay open."
+      },
+      "inspection_id": "b1fade00f06a8b259831e626d11df48b6d0e437187d03cd285de7bf5a400d105",
+      "issue_resolutions": [],
+      "parent_id": "8943057c51f0312367de66164d05cf42fb10f8b99c138c65d1824933d6d7bc4b",
+      "rationale": {
+        "fact_refs": [
+          "spec",
+          "scope",
+          "changed_rows_from_initial",
+          "300750.XSHE.closes_required_per_signal",
+          "300750.XSHE.warmup_exclusions",
+          "300750.XSHE.eligible_signals",
+          "600036.XSHG.eligible_signals",
+          "601318.XSHG.eligible_signals",
+          "300750.XSHE.mean_score",
+          "600036.XSHG.mean_score",
+          "601318.XSHG.mean_score",
+          "300750.XSHE.additional_exclusions"
+        ],
+        "text": "Retention is chosen because the only recorded motivation for changing the specification — volatility scaling intended to place the symbols' score scales on a comparable footing — was inspected, and the rendered paired comparisons do not observe the predicted comparable scaling, while the host limits state that neither rendered measure establishes comparability, superiority or a change of units. The inspected alternative preserves coverage exactly, so non-adoption sacrifices nothing measured here; conversely, adopting it would add a volatility-window parameter whose benefit is unevidenced, and the research contract forbids manufacturing a change that evidence does not support. The alternative's window mean scores share a single sign while the baseline's are mixed; such observed descriptive differences cannot establish a preferred direction, alpha or superiority. Evidence needed next is an independent forward evaluation on data outside this development window, with a cross-symbol ranking application, before any scaling choice is revisited."
+      }
+    },
+    "schema": "qfh.research-report.v1",
+    "source_sha256": {
+      "data_quality": "8660c7c4e4c8aae60e25dd08724fac29cb7e8f485148b66fe653765b6c9104d1",
+      "initial_inspection": "8d27d68a748ec48859fe1265b72a7b49dfdb8e66bec807713ad90d4945177735",
+      "price_profile": "b295a39fd445ae74a7daa631cb6ba495aa00f1d8589444f8e2e88d23200f2d5e",
+      "prices_300750_XSHE": "ee1d4def787e086107c0a4c81ccbcb53e56606823964c88fff770af036071f76",
+      "prices_600036_XSHG": "8c8e3dc9b5fc817b083c505ae5b1cecea02aa5489d7794609f2b8cf4f32ca392",
+      "prices_601318_XSHG": "3b685ec11bc58a520146ad17a527350c2da5d79266f5de14b26f3df154fdde84",
+      "research_contract": "bd6e552202d1bb3ba59763f64c05982f6f2fb8aa0342b5709a2b8188fbfa9e3d",
+      "source_contract": "08800c7f820f125315a417a0d4e72639262ce6d9588bb8feef1826052bd64f1b"
+    },
+    "usage": "The final host receipt includes settled team usage. Native footer is session-only."
+  },
+  "sha256": "9f96b34e82033575e204c78e8825e63d7ee50ffcd491af021419ae4f5437cfa4"
+}

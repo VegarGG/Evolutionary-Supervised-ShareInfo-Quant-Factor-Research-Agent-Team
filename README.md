@@ -6,16 +6,25 @@ DSH owns sessions, model/tool loops, the Models editor and native Agent Teams.
 QRH adds bounded data access, evidence, accounting and deterministic research
 calculations. The independent evaluator remains separate.
 
-The latest [typed-evidence trial](docs/harness/TYPED_EVIDENCE_2026-11-17.md)
+The [November 26 formula-description trial](docs/harness/FORMULA_MATRIX_2026-11-26.md)
+compares fixed and adaptive DSH workflows on GLM 5.3 Flash and GLM 5.4 with
+maximum effort. The selected inspection supplies both the equation and its
+written explanation. The trial checks those against the executed specification
+and records model decisions, reviewer findings, machine use and token costs.
+The owner paused the campaign after 37 settled Flash calls. The fixed reviewer
+withheld its report, the adaptive arm paused before peer review, and both live
+GLM 5.4 arms remain unstarted. All local trial services are stopped.
+
+The November 17 [typed-evidence trial](docs/harness/TYPED_EVIDENCE_2026-11-17.md)
 uses **GLM 5.3 / maximum effort** on the same frozen 186 BaoStock rows. Completed
 fixed/adaptive arms use **17/18 calls** and identical 151-file runtime snapshots.
 Named statistic/cohort comparisons, host count references and final settled team
 receipts pass independent audits. Fixed retains the baseline; adaptive normalizes
 171 scores and corrects the analyst's mistaken warmup-loss expectation.
 
-The adaptive model prose still omits `sqrt(lookback)` from its denominator, although
-the executable formula is correct. Its reviewer misses that defect. A post-run
-offline guard catches the exact omission; it has not been rerun live. The complete
+In that trial the adaptive model prose omits `sqrt(lookback)` from its denominator, although
+the executable formula is correct. Its reviewer misses that defect. Its post-run
+offline guard caught the exact omission. The complete
 clean-report/core checkpoint remains **provisional**. [Earlier semantic-guard
 results](docs/harness/SEMANTIC_GUARDS_2026-11-17.md) remain immutable.
 

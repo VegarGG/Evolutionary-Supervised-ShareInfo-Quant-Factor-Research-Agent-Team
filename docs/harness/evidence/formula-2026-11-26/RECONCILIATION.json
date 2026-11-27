@@ -1,0 +1,47 @@
+{
+  "prior_rows_verified_unchanged": 501,
+  "all_new_calls": 37,
+  "all_new_states": {
+    "settled": 37
+  },
+  "prior": {
+    "cumulative_micro_cny": 101185168,
+    "unresolved_micro_cny": 14090240,
+    "remaining_unreserved_micro_cny": 84724592
+  },
+  "current": {
+    "cumulative_micro_cny": 102745497,
+    "unresolved_micro_cny": 14090240,
+    "remaining_unreserved_micro_cny": 83164263
+  },
+  "arms": [
+    {
+      "package_id": "formula-53flash-fixed",
+      "model": "glm-5.3-flash",
+      "workflow": "fixed",
+      "states": {
+        "settled": 17
+      },
+      "known_token_estimate_cny": "0.39652392",
+      "ledger_charge_micro_cny": 623657,
+      "unresolved_reserve_micro_cny": 0,
+      "source_manifest_sha256": "9f034484d1f2ae390b715235712d1d0800a3d6a329fafac6fcd29386b06e8d27",
+      "data_sha256": "59e8033ec2271d70dba9d22390dd865edbb7aec08c73424b4a62b5c8054fcbf8",
+      "question_sha256": "c39db890ef68a7772d3cc19f26c6b003c638f45f7156d5e2b904b05631b19c3e"
+    },
+    {
+      "package_id": "formula-53flash-adaptive",
+      "model": "glm-5.3-flash",
+      "workflow": "adaptive",
+      "states": {
+        "settled": 20
+      },
+      "known_token_estimate_cny": "0.51311304",
+      "ledger_charge_micro_cny": 936672,
+      "unresolved_reserve_micro_cny": 0,
+      "source_manifest_sha256": "9f034484d1f2ae390b715235712d1d0800a3d6a329fafac6fcd29386b06e8d27",
+      "data_sha256": "59e8033ec2271d70dba9d22390dd865edbb7aec08c73424b4a62b5c8054fcbf8",
+      "question_sha256": "c39db890ef68a7772d3cc19f26c6b003c638f45f7156d5e2b904b05631b19c3e"
+    }
+  ]
+}

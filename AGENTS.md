@@ -6,7 +6,17 @@ Current development authority: `docs/harness/PLAN.md`, approved by the owner on
 QFR specifications. Preserve them and their evidence. Decision log: docs/decisions.md.
 
 ## Approved harness work
-- Current work package completed: four recorded attempts, 52 settled GLM 5.3/max
+- **Owner paused all trials** on November 26 at 21:27 New York. All provider
+  admission is closed. No live arms may resume without a new owner instruction.
+  The last Flash request settled and both GLM 5.4 arms are unstarted.
+- November 26 owner work package covers the remaining formula-description issue and
+  four serial native BaoStock arms. Run one fixed and one adaptive workflow each on
+  GLM 5.3 Flash and GLM 5.4 at maximum effort, using the original ¥200 cumulative
+  ledger. The frozen four-arm design preserves the prior data, prompt and work
+  limits. Evidence and outcome are in `docs/harness/FORMULA_MATRIX_2026-11-26.md`.
+  Keep provider token-equivalent estimates, conservative admission and unresolved
+  reservations distinct. This authorization covers only the four named arms.
+- November 17 work package completed: four recorded attempts, 52 settled GLM 5.3/max
   calls, 1459650 tokens and 14.633000 CNY conservative exposure. Completed fixed/
   adaptive use 17/18 calls and identical 151-file runtime snapshots. Named comparisons,
   count references and exact settled receipts pass; no supervisor acknowledgement.

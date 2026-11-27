@@ -57,7 +57,7 @@ class Usage(BaseModel):
 class ProviderAdmission(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     kind: Literal["provider_admission"] = "provider_admission"
-    providers: list[Literal["deepseek", "glm_coding"]] = Field(min_length=1, max_length=2)
+    providers: list[Literal["deepseek", "glm_coding"]] = Field(max_length=2)
     authority: str = Field(min_length=20)
 
 

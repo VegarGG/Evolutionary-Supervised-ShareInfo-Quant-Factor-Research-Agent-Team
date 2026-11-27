@@ -1,0 +1,718 @@
+{
+  "package_id": "formula-53flash-adaptive",
+  "workflow": "adaptive",
+  "model": "glm-5.3-flash",
+  "rate_type": "published api tariff",
+  "rates_cny_per_million": {
+    "uncached_input": "0.8",
+    "cached_input": "0.23",
+    "output": "2.8"
+  },
+  "manifest_sha256": "8df04be5689e78470d14565a872fb1c7a6a7f20e864932135c85531b8268a69b",
+  "source_manifest_sha256": "9f034484d1f2ae390b715235712d1d0800a3d6a329fafac6fcd29386b06e8d27",
+  "source_files": 156,
+  "data_sha256": "59e8033ec2271d70dba9d22390dd865edbb7aec08c73424b4a62b5c8054fcbf8",
+  "episode_sha256": "954b847f43b15d5f1b225a7c60c8e3a0cb53c8377cd14bd00d3bef9c1572981a",
+  "question_sha256": "c39db890ef68a7772d3cc19f26c6b003c638f45f7156d5e2b904b05631b19c3e",
+  "states": {
+    "settled": 20
+  },
+  "known_token_estimate_cny": "0.51311304",
+  "ledger_charge_micro_cny": 936672,
+  "unresolved_reserve_micro_cny": 0,
+  "status": "incomplete",
+  "audits": {
+    "checks": [
+      "immutable source snapshot",
+      "frozen research snapshot retained",
+      "frozen native model and endpoint; no fallback on settled calls",
+      "wire usage, quota and cash",
+      "all role rates",
+      "native task attribution",
+      "unfinished candidate retained",
+      "artifact hashes"
+    ],
+    "model": "glm-5.3-flash",
+    "semantic_limit": "Prose interpretation requires a separate source-based review.",
+    "status": "pass",
+    "unknown_usage_limit": null,
+    "unresolved_call_ids": []
+  },
+  "team": {
+    "all_usage_settled": true,
+    "cache_reporting_note": "Explicit provider cache counters.",
+    "cache_tokens_reported_for_all_calls": true,
+    "conservative_settled_cny": 0.936672,
+    "cost_basis": "Existing GLM Coding Plan Pro. The shared cash ledger retains a conservative exposure debit, not an incremental cash invoice; subscription purchase cost is not allocated. Credits are a conservative upper estimate ignoring cache and off-peak discounts, not an account invoice.",
+    "cost_invoice_verified": false,
+    "funding": "coding_plan",
+    "input_cache_hit_ratio": 0.6897281693528987,
+    "peak_rolling_60s_completion_rpm": 5,
+    "peak_rolling_60s_completion_tpm": 186951,
+    "peak_rolling_60s_dispatch_rpm": 5,
+    "peak_rolling_60s_dispatch_tpm": 156815,
+    "published_price_estimate_cny": null,
+    "rate_definition": "Call totals attributed to dispatch/completion, not per-token arrival. Unknown usage is excluded from TPM, counted in RPM and retains its budget reservation.",
+    "requests": 20,
+    "requests_with_known_usage": 20,
+    "subscription_credits_settled_upper_bound": 224.62935,
+    "subscription_credits_unresolved_reserved": 0.0,
+    "tokens": {
+      "input_cache_write": 0,
+      "input_cached": 473088,
+      "input_uncached": 212817,
+      "output": 83589
+    },
+    "total_tokens": 769494,
+    "unpriced_requests": 20,
+    "unresolved_reserved_cny": 0.0
+  },
+  "resources": {
+    "activity_wall_seconds": 1308.955667,
+    "activity_windows_utc": [
+      [
+        "2026-11-27T02:05:28.018074+00:00",
+        "2026-11-27T02:27:16.973741+00:00"
+      ]
+    ],
+    "cpu_sample_coverage_seconds": 1308.0028809999992,
+    "host_available_ram_min_bytes": 13331791872,
+    "host_cpu_max_percent": 18.8,
+    "host_total_ram_bytes": 38654705664,
+    "measurement_errors": [],
+    "process_tree_mean_sampled_cpu_cores": 0.04618366395326011,
+    "process_tree_peak_rss_bytes": 734216192,
+    "process_tree_peak_sampled_cpu_cores": 0.13661227931079725,
+    "samples": 648,
+    "scope": "Shared guard/DSH/data process tree during activity windows, not isolated per-agent allocation. Host readings include other work. CPU intervals crossing activity boundaries and short-lived children may be missed. Null means unmeasured.",
+    "swap_peak_bytes": 0,
+    "work_volume_min_free_bytes": 326156890112
+  },
+  "private_artifact_bytes": 32326055,
+  "event_counts": {
+    "initial_candidate": 1,
+    "task_started": 2,
+    "submission_bound": 7,
+    "submission_rejected": 6,
+    "finding": 4,
+    "finding_batch": 1,
+    "task_finished": 2,
+    "inspection": 1,
+    "revision": 1
+  },
+  "rejections": [
+    {
+      "id": "1890c583f1123744d145a0413ad1d89ea6bc3ddd41eb20e2ac8a1e9edfae2d95",
+      "actor": "reviewer-1",
+      "operation": "findings",
+      "error": "finding issues: [\"use fact_refs instead of numeric copies or arithmetic in findings\"]",
+      "payload_sha256": "51f375c9696757124e051d0771b4af526b7726c3407882d61d6bc249a0b1bf0f"
+    },
+    {
+      "id": "190e825d52dcf29d9c55ec4df242a4ef09edfdf372f7375afd643937ee57ae1e",
+      "actor": "reviewer-1",
+      "operation": "findings",
+      "error": "finding issues: [\"use fact_refs instead of numeric copies or arithmetic in findings\"]",
+      "payload_sha256": "c5033e9af9e79caae76b08a63a878edea617ffc535624452ee6e6f4db4f32836"
+    },
+    {
+      "id": "e51331b97f99e5b1ed76792b7b53925136d8bf09cc83f7d838dd8ce6db389092",
+      "actor": "reviewer-1",
+      "operation": "findings",
+      "error": "finding issues: [\"Formula description in statement: use the host formula receipt for the calculation and explain only your research motivation or limitation here.\"]",
+      "payload_sha256": "f2cf0b284344d210505cadbccaaf7d036bef0cb1c8d0a4ab28b6448d61473da6"
+    },
+    {
+      "id": "e960fa7893cb1a8835b96266b83c9a7c2323055469f2710c3c3806369529d43e",
+      "actor": "author-2",
+      "operation": "revise",
+      "error": "resolve every cited review issue in order",
+      "payload_sha256": "2d0124be546220e29cda2373e1269698343017a2089f5206711cbf2a71cad6d4"
+    },
+    {
+      "id": "f532202e4c9331e4a892980af12f5b210ad09dfbbb4004981b3cb56675b6748f",
+      "actor": "author-2",
+      "operation": "revise",
+      "error": "assigned candidate has no unique failed review",
+      "payload_sha256": "dd4c71daa4501f057fee9d117f16f620c10ecc0c36b36240dde4861cfdbe36ac"
+    },
+    {
+      "id": "45c45d345c4f5c4b36284167953bd8e75e9861806a99ac19850edfb30578f868",
+      "actor": "author-2",
+      "operation": "revise",
+      "error": "structured proposal issues: [\"Measured comparison in decisions[0].reason: 'volatility scaling targets comparability of magnitudes and is not evidence of improved signal strength'. Use comparison_refs; host supplies the measure, values and cohort.\", \"Formula description in hypothesis.text: use the host formula receipt for the calculation and explain only your research motivation or limitation here.\"]",
+      "payload_sha256": "0b835e5e0a693fa2c377c1cd36b45cf5405892849e3f44d57a4e4401036f5eeb"
+    }
+  ],
+  "actors": {
+    "author-2": {
+      "model": {
+        "all_usage_settled": true,
+        "cache_reporting_note": "Explicit provider cache counters.",
+        "cache_tokens_reported_for_all_calls": true,
+        "conservative_settled_cny": 0.374541,
+        "cost_basis": "Existing GLM Coding Plan Pro. The shared cash ledger retains a conservative exposure debit, not an incremental cash invoice; subscription purchase cost is not allocated. Credits are a conservative upper estimate ignoring cache and off-peak discounts, not an account invoice.",
+        "cost_invoice_verified": false,
+        "funding": "coding_plan",
+        "input_cache_hit_ratio": 0.6406191130797821,
+        "peak_rolling_60s_completion_rpm": 2,
+        "peak_rolling_60s_completion_tpm": 114042,
+        "peak_rolling_60s_dispatch_rpm": 2,
+        "peak_rolling_60s_dispatch_tpm": 114042,
+        "published_price_estimate_cny": null,
+        "rate_definition": "Call totals attributed to dispatch/completion, not per-token arrival. Unknown usage is excluded from TPM, counted in RPM and retains its budget reservation.",
+        "requests": 7,
+        "requests_with_known_usage": 7,
+        "subscription_credits_settled_upper_bound": 89.07505,
+        "subscription_credits_unresolved_reserved": 0.0,
+        "tokens": {
+          "input_cache_write": 0,
+          "input_cached": 188736,
+          "input_uncached": 105879,
+          "output": 26642
+        },
+        "total_tokens": 321257,
+        "unpriced_requests": 7,
+        "unresolved_reserved_cny": 0.0
+      },
+      "resources": {
+        "activity_wall_seconds": 448.848316,
+        "activity_windows_utc": [
+          [
+            "2026-11-27T02:19:13.295887+00:00",
+            "2026-11-27T02:26:42.144203+00:00"
+          ]
+        ],
+        "cpu_sample_coverage_seconds": 444.86033899999984,
+        "host_available_ram_min_bytes": 13608239104,
+        "host_cpu_max_percent": 10.9,
+        "host_total_ram_bytes": 38654705664,
+        "measurement_errors": [],
+        "process_tree_mean_sampled_cpu_cores": 0.04501414400531671,
+        "process_tree_peak_rss_bytes": 661225472,
+        "process_tree_peak_sampled_cpu_cores": 0.13661227931079725,
+        "samples": 221,
+        "scope": "Shared guard/DSH/data process tree during activity windows, not isolated per-agent allocation. Host readings include other work. CPU intervals crossing activity boundaries and short-lived children may be missed. Null means unmeasured.",
+        "swap_peak_bytes": 0,
+        "work_volume_min_free_bytes": 326157766656
+      },
+      "known_token_estimate_cny": "0.20271008",
+      "tools": {
+        "inspect_case_factor": 1,
+        "revise_case_factor": 4,
+        "case_board": 1
+      },
+      "tasks": [
+        {
+          "actor": "author-2",
+          "assignment": "Design assessment for the frozen BaoStock close-momentum case, adaptive variant. Assigned candidate is the baseline five-observation raw return (direction positive, no normalization, no return-bound exclusion). Analyst findings: finding:1 (cross-symbol scale heterogeneity and path shapes), finding:2 (timing and next-close coverage), finding:3 (provenance/scope limits), finding:4 (motivated alternative hypothesis, status hypothesis, not an adoption decision).\n\nTask:\n1) Weigh retention of the baseline against the single motivated alternative from finding:4: keep the baseline's lookback and positive direction, switch normalization from none to realized volatility with the volatility window matched to the lookback, and no return-magnitude eligibility bound. Justify or reject any added parameter strictly from cited evidence per the research contract; adding no other parameters is required — at most this one alternative may be inspected.\n2) Submit your decision via the revision flow. If you adopt the motivated alternative, submit the revision with that exact spec so the host can compute the descriptive inspection and render exact comparisons against the assigned baseline candidate; include chosen comparison_refs to the baseline inspection as delivered in your receipt, or [] if unused. If you judge the change unsupported, retain the assigned candidate with explicit reasons. Descriptive inspection results inform comparability and coverage only — they cannot establish superiority, and lack of proven alpha is not grounds to reject exploration.\n3) In the revision's hypothesis/rationale/decisions: state the research motivation (comparability of score magnitudes across symbols given finding:1; coverage preservation rationale from finding:4), applicability constraints from finding:2 and finding:3 (unadjusted closes, close-only jumps not attributable to corporate actions, non-vintage availability, execution no earlier than next observed close, last-row signals lack execution observations, no calendar inference, exploratory window never a holdout), and explicit limitations for later independent evaluation. Qualitative text must carry fact_refs and contain no digits; decisions cite finding references from your receipt; quote frozen sources exactly where citations are used. No alpha, PnL, superiority or tradability claims; do not describe a volatility-scaled score as an annual Sharpe ratio; never manufacture a correction to satisfy a checkpoint.",
+          "basis_ids": [
+            "51487a166ebb04702455e940f5f5c4e6720a4b63c9fdb56a4345d1195350713d",
+            "bb3b3ebb0da68c142e282cefa4f193d2807a12de61c176c55e5b28dfc69cb8b8",
+            "423a5afb318f94ce81e98faa375727ae9e54e687179891ff4dfe44b76fd47257",
+            "f4dd8282c7f7e850567ceaeedf3eac8140c7fb0bd6484ef314057ce1f981d72e"
+          ],
+          "child_id": "qfh-case-95719d5b-0384-42c8-85f7-657f9fc42341",
+          "output_id": "d4336ac132473542e1844091b12b5dfcc2f09a3dac1f213867a9c4a865dc4866",
+          "role": "author",
+          "stage": "design"
+        },
+        {
+          "accepted_ids": [
+            "5f2fdae09b08208399b6fcb40cdde3266decc87e297c32d2405d63723a340da1"
+          ],
+          "actor": "author-2",
+          "child_id": "qfh-case-95719d5b-0384-42c8-85f7-657f9fc42341",
+          "result_sha256": "16425aff513216fe87288b3ef307e88175c631c402590fac5195cf3e3b53ee5c",
+          "status": "completed",
+          "stop_reason": "completed"
+        }
+      ],
+      "findings": [],
+      "revisions": [
+        {
+          "id": "5f2fdae09b08208399b6fcb40cdde3266decc87e297c32d2405d63723a340da1",
+          "spec": {
+            "direction": 1,
+            "lookback": 5,
+            "max_absolute_daily_return": null,
+            "normalization": "realized_volatility",
+            "volatility_window": 5
+          },
+          "changed_rows_from_parent": 171
+        }
+      ],
+      "reviews": []
+    },
+    "reviewer-1": {
+      "model": {
+        "all_usage_settled": true,
+        "cache_reporting_note": "Explicit provider cache counters.",
+        "cache_tokens_reported_for_all_calls": true,
+        "conservative_settled_cny": 0.35873,
+        "cost_basis": "Existing GLM Coding Plan Pro. The shared cash ledger retains a conservative exposure debit, not an incremental cash invoice; subscription purchase cost is not allocated. Credits are a conservative upper estimate ignoring cache and off-peak discounts, not an account invoice.",
+        "cost_invoice_verified": false,
+        "funding": "coding_plan",
+        "input_cache_hit_ratio": 0.6729343366511508,
+        "peak_rolling_60s_completion_rpm": 2,
+        "peak_rolling_60s_completion_tpm": 118215,
+        "peak_rolling_60s_dispatch_rpm": 2,
+        "peak_rolling_60s_dispatch_tpm": 118215,
+        "published_price_estimate_cny": null,
+        "rate_definition": "Call totals attributed to dispatch/completion, not per-token arrival. Unknown usage is excluded from TPM, counted in RPM and retains its budget reservation.",
+        "requests": 5,
+        "requests_with_known_usage": 5,
+        "subscription_credits_settled_upper_bound": 87.68956,
+        "subscription_credits_unresolved_reserved": 0.0,
+        "tokens": {
+          "input_cache_write": 0,
+          "input_cached": 146304,
+          "input_uncached": 71108,
+          "output": 47106
+        },
+        "total_tokens": 264518,
+        "unpriced_requests": 5,
+        "unresolved_reserved_cny": 0.0
+      },
+      "resources": {
+        "activity_wall_seconds": 655.002058,
+        "activity_windows_utc": [
+          [
+            "2026-11-27T02:07:11.141114+00:00",
+            "2026-11-27T02:18:06.143172+00:00"
+          ]
+        ],
+        "cpu_sample_coverage_seconds": 652.9896970000001,
+        "host_available_ram_min_bytes": 13331791872,
+        "host_cpu_max_percent": 18.8,
+        "host_total_ram_bytes": 38654705664,
+        "measurement_errors": [],
+        "process_tree_mean_sampled_cpu_cores": 0.047478575616791106,
+        "process_tree_peak_rss_bytes": 664387584,
+        "process_tree_peak_sampled_cpu_cores": 0.1332197484291754,
+        "samples": 324,
+        "scope": "Shared guard/DSH/data process tree during activity windows, not isolated per-agent allocation. Host readings include other work. CPU intervals crossing activity boundaries and short-lived children may be missed. Null means unmeasured.",
+        "swap_peak_bytes": 0,
+        "work_volume_min_free_bytes": 326161920000
+      },
+      "known_token_estimate_cny": "0.22243312",
+      "tools": {
+        "submit_case_findings": 4
+      },
+      "tasks": [
+        {
+          "actor": "reviewer-1",
+          "assignment": "Analyze the frozen three-symbol BaoStock close sample (2026-05-06 through 2026-07-31; 62 observed closes per symbol) for an executable short-horizon close-momentum hypothesis, starting from the assigned baseline candidate: expression 1 * (close[t]/close[t-5] - 1), direction +1, no normalization, signal after close t requiring six trailing observations, execution no earlier than the next observed close.\n\nDeliver typed findings that:\n1) Characterize the observed price/return profiles using source:price_profile and the per-symbol series (source:prices_300750_XSHE, source:prices_600036_XSHG, source:prices_601318_XSHG): cross-sectional heterogeneity in daily-return variability and extreme daily moves, and qualitative path shapes over the window. Qualitative statements only; no numeric copies.\n2) Identify source-supported applicability constraints relevant to executability, citing source:source_contract, source:data_quality, source:research_contract and the assigned candidate definition: unadjusted closes with close-only jumps that cannot identify corporate actions; current-download availability (not a vintage/point-in-time archive); signals use only observations at or before t; execution no earlier than the next observed close with the last-row signal lacking an execution observation; no filling or calendar inference from observed-date absences; small fixed convenience universe.\n3) Motivate at most one alternative specification strictly within the allowed spec schema, weighing options such as realized-volatility normalization of the same five-observation return and the volatility-window choice (coverage cost of longer windows versus stability), direction, lookback, and any return-bound eligibility exclusion. State the expected descriptive effect on cross-symbol score comparability given the scale heterogeneity recorded in source:initial_inspection, and the coverage/warmup consequences. State what evidence a later independent evaluation would need next. No alpha, PnL, superiority or tradability claims; descriptive comparisons only. If you judge no change is supported, say so explicitly — retention of the baseline is acceptable.\n\nFollow typed-v1: current_fact_refs to source handles, qualitative statements, no numeric copies or count equations.",
+          "basis_ids": [],
+          "child_id": "qfh-case-e32d40b1-8df7-4f60-8793-656b9078f8d0",
+          "output_id": "d4336ac132473542e1844091b12b5dfcc2f09a3dac1f213867a9c4a865dc4866",
+          "role": "reviewer",
+          "stage": "analyze"
+        },
+        {
+          "accepted_ids": [
+            "529358ab28fb59c78ae2d92cc57ca688ac449fe5ae691ede02162465f49a1e41"
+          ],
+          "actor": "reviewer-1",
+          "child_id": "qfh-case-e32d40b1-8df7-4f60-8793-656b9078f8d0",
+          "result_sha256": "6644d039165f5dd1f1e27a68daa8f780af2468da4c1a65a01daa462dc94dbce9",
+          "status": "completed",
+          "stop_reason": "completed"
+        }
+      ],
+      "findings": [
+        {
+          "candidate_id": "d4336ac132473542e1844091b12b5dfcc2f09a3dac1f213867a9c4a865dc4866",
+          "citations": [
+            {
+              "evidence_id": "price_profile",
+              "quote": "\"sample_sd_one_observation_return\": 0.02520900080828789,"
+            },
+            {
+              "evidence_id": "price_profile",
+              "quote": "\"sample_sd_one_observation_return\": 0.012242446444137979,"
+            },
+            {
+              "evidence_id": "price_profile",
+              "quote": "\"sample_sd_one_observation_return\": 0.019867351566759856,"
+            },
+            {
+              "evidence_id": "price_profile",
+              "quote": "\"max_absolute_one_observation_return\": 0.07121171770972035,"
+            },
+            {
+              "evidence_id": "price_profile",
+              "quote": "\"max_absolute_one_observation_return\": 0.02537274391838862,"
+            },
+            {
+              "evidence_id": "price_profile",
+              "quote": "\"max_absolute_one_observation_return\": 0.06406368460955258,"
+            },
+            {
+              "evidence_id": "price_profile",
+              "quote": "\"minimum_close\": 348.76,"
+            },
+            {
+              "evidence_id": "price_profile",
+              "quote": "\"minimum_close\": 35.5,"
+            },
+            {
+              "evidence_id": "price_profile",
+              "quote": "\"minimum_close\": 47.23,"
+            },
+            {
+              "evidence_id": "price_profile",
+              "quote": "\"maximum_close\": 460.0,"
+            },
+            {
+              "evidence_id": "price_profile",
+              "quote": "\"maximum_close\": 40.55,"
+            },
+            {
+              "evidence_id": "price_profile",
+              "quote": "\"maximum_close\": 60.1,"
+            },
+            {
+              "evidence_id": "price_profile",
+              "quote": "\"zero_return_count\": 1"
+            },
+            {
+              "evidence_id": "price_profile",
+              "quote": "\"zero_return_count\": 0"
+            },
+            {
+              "evidence_id": "prices_300750_XSHE",
+              "quote": "300750.XSHE,2026-05-06,460.0"
+            },
+            {
+              "evidence_id": "prices_300750_XSHE",
+              "quote": "300750.XSHE,2026-07-09,375.5"
+            },
+            {
+              "evidence_id": "prices_300750_XSHE",
+              "quote": "300750.XSHE,2026-07-10,348.76"
+            },
+            {
+              "evidence_id": "prices_300750_XSHE",
+              "quote": "300750.XSHE,2026-07-31,395.3"
+            },
+            {
+              "evidence_id": "prices_600036_XSHG",
+              "quote": "600036.XSHG,2026-05-06,38.0"
+            },
+            {
+              "evidence_id": "prices_600036_XSHG",
+              "quote": "600036.XSHG,2026-06-30,35.5"
+            },
+            {
+              "evidence_id": "prices_600036_XSHG",
+              "quote": "600036.XSHG,2026-07-30,40.55"
+            },
+            {
+              "evidence_id": "prices_600036_XSHG",
+              "quote": "600036.XSHG,2026-07-31,39.62"
+            },
+            {
+              "evidence_id": "prices_601318_XSHG",
+              "quote": "601318.XSHG,2026-05-11,60.1"
+            },
+            {
+              "evidence_id": "prices_601318_XSHG",
+              "quote": "601318.XSHG,2026-06-17,52.76"
+            },
+            {
+              "evidence_id": "prices_601318_XSHG",
+              "quote": "601318.XSHG,2026-06-18,49.38"
+            },
+            {
+              "evidence_id": "prices_601318_XSHG",
+              "quote": "601318.XSHG,2026-06-26,47.23"
+            },
+            {
+              "evidence_id": "prices_601318_XSHG",
+              "quote": "601318.XSHG,2026-07-30,55.8"
+            },
+            {
+              "evidence_id": "prices_601318_XSHG",
+              "quote": "601318.XSHG,2026-07-31,54.9"
+            }
+          ],
+          "contradicts": [],
+          "fact_refs": [
+            "scope",
+            "300750.XSHE.sample_sd_score",
+            "600036.XSHG.sample_sd_score",
+            "601318.XSHG.sample_sd_score",
+            "300750.XSHE.maximum_absolute_score",
+            "600036.XSHG.maximum_absolute_score",
+            "601318.XSHG.maximum_absolute_score"
+          ],
+          "statement": "Observed profiles differ sharply across the sampled symbols. Daily-return variability ranks clearly: the wide-variability symbol shows the widest typical day-to-day variation and the largest absolute single-observation move of the window; the narrow-variability symbol shows the narrowest variation and the smallest extreme daily move; the intermediate-variability symbol sits between the other symbols in typical variation yet includes a very large single-observation move of its own. The largest recorded daily moves are declines occurring inside the down-legs of the higher-variability symbols. Path shapes also differ qualitatively: the wide-variability symbol opens at its window-high close, drifts persistently downward to a deep trough toward the end of the window, and only partially rebounds into the final observed closes; the narrow-variability symbol trades in a low-amplitude range early, slips to its window low around mid-window, then recovers steadily to its window high immediately before the final observed closes; the intermediate-variability symbol peaks early, falls to a trough in the latter part of June, and then recovers strongly over the remainder of the window while still ending below its early peak. A zero-return day is recorded only for the narrow-variability symbol. Interpretive consequence: raw trailing-return scores inherit each symbol's own variability scale, so equal score magnitudes do not represent equal standardized signal strength across symbols; this is directly relevant to any cross-symbol comparison or normalization choice.",
+          "status": "supported",
+          "topic": "interpretation"
+        },
+        {
+          "candidate_id": "d4336ac132473542e1844091b12b5dfcc2f09a3dac1f213867a9c4a865dc4866",
+          "citations": [
+            {
+              "evidence_id": "source_contract",
+              "quote": "All signal calculations use observations at/before t; execution no earlier than the next observed close."
+            },
+            {
+              "evidence_id": "data_quality",
+              "quote": "Observed union is not an exchange calendar; absences are not proof of a market closure or suspension. No filling or corporate-action inference."
+            },
+            {
+              "evidence_id": "initial_inspection",
+              "quote": "\"eligible_signals\": 57,"
+            },
+            {
+              "evidence_id": "initial_inspection",
+              "quote": "\"signals_with_next_observed_close\": 56,"
+            },
+            {
+              "evidence_id": "initial_inspection",
+              "quote": "Descriptive scores only. No forward labels, PnL, alpha, formal evaluation or proof that a revision is better."
+            }
+          ],
+          "contradicts": [],
+          "fact_refs": [
+            "timing",
+            "300750.XSHE.eligible_signals",
+            "300750.XSHE.signals_with_next_observed_close",
+            "600036.XSHG.eligible_signals",
+            "600036.XSHG.signals_with_next_observed_close",
+            "601318.XSHG.eligible_signals",
+            "601318.XSHG.signals_with_next_observed_close"
+          ],
+          "statement": "Timing and executability constraints recorded in the sources: a signal is formed after a close and may use only observations at or before that signal close; execution may occur no earlier than the next observed close after the signal close; consequently the signal on the final observed row of the window has no execution observation inside the sample, and in every symbol the signals that carry a next observed close form a proper subset of the eligible signals. The recorded next-close coverage is a descriptive fact only: it does not establish tradability, executable trades, fills or any performance outcome. The observed-date union is not an exchange calendar, so absences between observed dates must not be read as closures or suspensions, and no filling or calendar inference from observed-date gaps is permitted.",
+          "status": "supported",
+          "topic": "timing"
+        },
+        {
+          "candidate_id": "d4336ac132473542e1844091b12b5dfcc2f09a3dac1f213867a9c4a865dc4866",
+          "citations": [
+            {
+              "evidence_id": "source_contract",
+              "quote": "BaoStock historical unadjusted daily close, CNY/share. Current download, not a vintage archive."
+            },
+            {
+              "evidence_id": "data_quality",
+              "quote": "one symbol/observed-date; close in CNY/share, unadjusted"
+            },
+            {
+              "evidence_id": "source_contract",
+              "quote": "No volume, corporate actions, delisted universe, point-in-time membership, bid/ask, transaction costs, official calendar or forward return labels."
+            },
+            {
+              "evidence_id": "source_contract",
+              "quote": "Close-only jumps cannot identify corporate actions."
+            },
+            {
+              "evidence_id": "source_contract",
+              "quote": "Source retrieval occurs after this research window."
+            },
+            {
+              "evidence_id": "source_contract",
+              "quote": "Small convenience sample; no alpha or superiority proof."
+            },
+            {
+              "evidence_id": "source_contract",
+              "quote": "These are exploratory development observations, never a holdout."
+            }
+          ],
+          "contradicts": [],
+          "fact_refs": [
+            "units",
+            "scope",
+            "spec"
+          ],
+          "statement": "Provenance and scope constraints: observations are unadjusted daily closes in CNY per share on a symbol-and-observed-date grain, drawn from a current historical download rather than a vintage or point-in-time archive, and retrieved only after the research window ended. The bundle carries no volume, corporate-action, delisted-universe, bid/ask, transaction-cost, official-calendar or forward-return information; close-only jumps cannot identify corporate actions, so jumps or gaps in the printed closes must not be attributed to splits, dividends or suspensions, and no corporate-action adjustment is possible from these data alone. The universe is a small fixed convenience sample rather than a point-in-time universe, and the window is exploratory development data, never a holdout; a later independent evaluation must therefore supply fresh out-of-sample data and its own corporate-action handling rather than reusing this window as confirmation.",
+          "status": "supported",
+          "topic": "units"
+        },
+        {
+          "candidate_id": "d4336ac132473542e1844091b12b5dfcc2f09a3dac1f213867a9c4a865dc4866",
+          "citations": [
+            {
+              "evidence_id": "research_contract",
+              "quote": "This is exploratory hypothesis development, with no forward performance labels."
+            },
+            {
+              "evidence_id": "research_contract",
+              "quote": "Compare coverage and score-scale consequences against the baseline; justify any added parameter or applicability exclusion from cited evidence and state what evidence would be needed next."
+            },
+            {
+              "evidence_id": "research_contract",
+              "quote": "A coherent retention or inconclusive proposal is allowed."
+            },
+            {
+              "evidence_id": "research_contract",
+              "quote": "Descriptive score differences cannot establish superiority."
+            },
+            {
+              "evidence_id": "research_contract",
+              "quote": "Never manufacture a correction to satisfy a checkpoint, infer corporate actions from close-only jumps, or describe a volatility-scaled score as an annual Sharpe ratio."
+            },
+            {
+              "evidence_id": "source_contract",
+              "quote": "Normalization divides the trailing return by trailing daily-return SD times sqrt(lookback); this does not make an annual Sharpe ratio or remove systematic risk."
+            },
+            {
+              "evidence_id": "source_contract",
+              "quote": "Small convenience sample; no alpha or superiority proof."
+            },
+            {
+              "evidence_id": "source_contract",
+              "quote": "These are exploratory development observations, never a holdout."
+            },
+            {
+              "evidence_id": "data_quality",
+              "quote": "\"invalid_or_null_close\": 0"
+            },
+            {
+              "evidence_id": "initial_inspection",
+              "quote": "\"sample_sd_score\": 0.042777151396309596,"
+            },
+            {
+              "evidence_id": "initial_inspection",
+              "quote": "\"sample_sd_score\": 0.027943663754569577,"
+            },
+            {
+              "evidence_id": "initial_inspection",
+              "quote": "\"maximum_absolute_score\": 0.08892641058111728,"
+            },
+            {
+              "evidence_id": "initial_inspection",
+              "quote": "\"maximum_absolute_score\": 0.05774647887323936,"
+            },
+            {
+              "evidence_id": "initial_inspection",
+              "quote": "Descriptive scores only. No forward labels, PnL, alpha, formal evaluation or proof that a revision is better."
+            },
+            {
+              "evidence_id": "initial_inspection",
+              "quote": "windows use past observed rows, with no filling."
+            },
+            {
+              "evidence_id": "price_profile",
+              "quote": "\"max_absolute_one_observation_return\": 0.07121171770972035,"
+            },
+            {
+              "evidence_id": "price_profile",
+              "quote": "\"max_absolute_one_observation_return\": 0.06406368460955258,"
+            }
+          ],
+          "contradicts": [],
+          "fact_refs": [
+            "spec",
+            "timing",
+            "units",
+            "300750.XSHE.closes_required_per_signal",
+            "300750.XSHE.warmup_exclusions",
+            "600036.XSHG.closes_required_per_signal",
+            "600036.XSHG.warmup_exclusions",
+            "300750.XSHE.sample_sd_score",
+            "600036.XSHG.sample_sd_score",
+            "601318.XSHG.sample_sd_score",
+            "300750.XSHE.maximum_absolute_score",
+            "600036.XSHG.maximum_absolute_score"
+          ],
+          "statement": "Motivated alternative specification (hypothesis; not an adoption decision, and retention of the assigned baseline remains a coherent option): keep the baseline's trailing simple-return signal at the assigned lookback and its positive direction, and switch normalization from none to realized volatility, with the volatility window matched to the lookback; the score calculation itself is left to the host formula receipt, and this statement addresses only research motivation and limitations. Motivation: the initial inspection records visibly wider score dispersion and larger extreme absolute scores for the widest-dispersion symbol than for the narrowest-dispersion symbol, and the price profiles show matching cross-symbol differences in daily-return variability, so volatility-based score scaling could compress cross-symbol score-scale differences and make score magnitudes more comparable across symbols. Expected descriptive effects remain unproven: the rescaling is descriptive only — it would not remove systematic risk, would not constitute an annualized performance ratio, and the trailing volatility estimate can be unstable around the large single-day declines recorded in the profiles, so scores near those episodes could become noisier or the positivity rule could bind; the recorded daily-return dispersions are nonzero for every symbol, so no zero-volatility exclusion is expected on this sample, though that rule still binds in later data. Coverage consequences: matching the volatility window to the lookback uses only daily returns already available within the baseline's required trailing span, so closes required per signal, warmup exclusions and eligible-signal counts are expected to remain as recorded for the baseline; a longer volatility window would need deeper trailing history, increasing warmup exclusions and shrinking the eligible-signal span — a trade of coverage for estimator stability. No return-magnitude eligibility bound is proposed: the bundle records no invalid or null closes and close-only jumps cannot be attributed to corporate actions, so a bound would add eligibility exclusions without source-supported necessity. Direction and lookback are retained rather than re-chosen because the sources give no evidence to prefer any other sign or horizon. Evidence a later independent evaluation would need: forward next-close outcomes paired to each signal from data outside this exploratory window, descriptive checks of whether volatility scaling actually aligns cross-symbol score scales, stability of the volatility estimate across the window, and an identical-coverage comparison against the baseline; no alpha, PnL, superiority or tradability claim is made here, and descriptive score differences cannot establish superiority.",
+          "status": "hypothesis",
+          "topic": "normalization"
+        }
+      ],
+      "revisions": [],
+      "reviews": []
+    },
+    "supervisor": {
+      "model": {
+        "all_usage_settled": true,
+        "cache_reporting_note": "Explicit provider cache counters.",
+        "cache_tokens_reported_for_all_calls": true,
+        "conservative_settled_cny": 0.203401,
+        "cost_basis": "Existing GLM Coding Plan Pro. The shared cash ledger retains a conservative exposure debit, not an incremental cash invoice; subscription purchase cost is not allocated. Credits are a conservative upper estimate ignoring cache and off-peak discounts, not an account invoice.",
+        "cost_invoice_verified": false,
+        "funding": "coding_plan",
+        "input_cache_hit_ratio": 0.793935978099587,
+        "peak_rolling_60s_completion_rpm": 3,
+        "peak_rolling_60s_completion_tpm": 80542,
+        "peak_rolling_60s_dispatch_rpm": 4,
+        "peak_rolling_60s_dispatch_tpm": 97466,
+        "published_price_estimate_cny": null,
+        "rate_definition": "Call totals attributed to dispatch/completion, not per-token arrival. Unknown usage is excluded from TPM, counted in RPM and retains its budget reservation.",
+        "requests": 8,
+        "requests_with_known_usage": 8,
+        "subscription_credits_settled_upper_bound": 47.86474,
+        "subscription_credits_unresolved_reserved": 0.0,
+        "tokens": {
+          "input_cache_write": 0,
+          "input_cached": 138048,
+          "input_uncached": 35830,
+          "output": 9841
+        },
+        "total_tokens": 183719,
+        "unpriced_requests": 8,
+        "unresolved_reserved_cny": 0.0
+      },
+      "resources": {
+        "activity_wall_seconds": 205.10529300000002,
+        "activity_windows_utc": [
+          [
+            "2026-11-27T02:05:28.018074+00:00",
+            "2026-11-27T02:07:11.141114+00:00"
+          ],
+          [
+            "2026-11-27T02:18:06.143172+00:00",
+            "2026-11-27T02:19:13.295887+00:00"
+          ],
+          [
+            "2026-11-27T02:26:42.144203+00:00",
+            "2026-11-27T02:27:16.973741+00:00"
+          ]
+        ],
+        "cpu_sample_coverage_seconds": 202.07477099999997,
+        "host_available_ram_min_bytes": 13387055104,
+        "host_cpu_max_percent": 16.0,
+        "host_total_ram_bytes": 38654705664,
+        "measurement_errors": [],
+        "process_tree_mean_sampled_cpu_cores": 0.04319899690001384,
+        "process_tree_peak_rss_bytes": 734216192,
+        "process_tree_peak_sampled_cpu_cores": 0.09616468448376264,
+        "samples": 103,
+        "scope": "Shared guard/DSH/data process tree during activity windows, not isolated per-agent allocation. Host readings include other work. CPU intervals crossing activity boundaries and short-lived children may be missed. Null means unmeasured.",
+        "swap_peak_bytes": 0,
+        "work_volume_min_free_bytes": 326156890112
+      },
+      "known_token_estimate_cny": "0.08796984",
+      "tools": {
+        "case_board": 3,
+        "case_task": 3,
+        "inspect_case_factor": 2,
+        "case_read": 3
+      },
+      "tasks": [],
+      "findings": [],
+      "revisions": [],
+      "reviews": []
+    }
+  },
+  "finalized": false,
+  "release_status": null,
+  "report_sha256": "c3609d6fc2313f88ec4450c7a825a4ec1d4076200aff0fc7145d88712e65aa97",
+  "versions": [
+    {
+      "kind": "initial_candidate",
+      "actor": "operator",
+      "id": "d4336ac132473542e1844091b12b5dfcc2f09a3dac1f213867a9c4a865dc4866",
+      "changed_rows": null
+    },
+    {
+      "kind": "revision",
+      "actor": "author-2",
+      "id": "5f2fdae09b08208399b6fcb40cdde3266decc87e297c32d2405d63723a340da1",
+      "changed_rows": 171
+    }
+  ]
+}

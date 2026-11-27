@@ -70,6 +70,22 @@ def test_campaign_cancellation_applies_to_old_launchers_and_keeps_settlements(tm
             db.execute("DELETE FROM config WHERE id>1")
 
 
+def test_owner_pause_blocks_both_providers_and_drains_an_existing_request(tmp_path):
+    glm = ledger(tmp_path)
+    cash = Ledger(glm.path, glm.policy)
+    open_window = datetime.fromisoformat("2026-11-13T18:01:00+08:00")
+    cash.reserve("inflight", "prior", open_window)
+    cash.set_provider_admission(
+        ProviderAdmission(providers=[], authority="Owner paused all paid provider traffic.")
+    )
+    with pytest.raises(BudgetRefused, match="provider disabled"):
+        cash.reserve("deepseek-block", "new", open_window)
+    with pytest.raises(BudgetRefused, match="provider disabled"):
+        glm.reserve("glm-block", "new", NOW, output_tokens=100)
+    cash.settle("inflight", Usage(input_uncached=1, input_cached=0, input_cache_write=0, output=1))
+    assert [c["state"] for c in cash.snapshot()["calls"]] == ["settled"]
+
+
 def test_continuing_glm_route_has_no_old_clock_cutoff_but_keeps_quota(tmp_path):
     obj = ledger(tmp_path, admission_mode="until_stopped", ends_at=None, max_requests=1)
     later = datetime.fromisoformat("2026-11-14T09:00:00+08:00")

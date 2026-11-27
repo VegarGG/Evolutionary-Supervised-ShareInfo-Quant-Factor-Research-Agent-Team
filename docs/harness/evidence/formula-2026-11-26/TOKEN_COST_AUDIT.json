@@ -1,0 +1,1014 @@
+{
+  "as_of_utc": "2026-11-27T02:29:04.616812+00:00",
+  "rates_as_of": "2026-11-26 America/New_York",
+  "sources": {
+    "pricing": "https://docs.bigmodel.cn/cn/guide/start/pricing",
+    "plan": "https://docs.bigmodel.cn/cn/coding-plan/overview",
+    "model_availability": "https://docs.bigmodel.cn/cn/guide/models/glm-5.4"
+  },
+  "methodology": {
+    "provider_counts": "Final provider SSE usage, model, finish and DONE checked against the read-only ledger and HTTP request hash. Cached input is within prompt. Reasoning tokens are within completion. Unsettled calls have no verified usage.",
+    "cny_token_estimates": "Rates per one million tokens, in order uncached input / cached input / completion. GLM 5.3 Flash uses published model API pricing, GLM 5.4 uses 1x GLM 5.3 as the operator's comparable-model proxy. These are token equivalents. Actual Coding Plan billing and balance require a provider statement.",
+    "credits": "Independent estimate using peak base credits per 10,000 uncached input / cached / output tokens. Weekdays 14:00\u201318:00 Asia/Shanghai multiply by 1, otherwise 0.5. Flash adds a 0.5 multiplier during the 24 November\u201324 December 2026 promotion. Bounds span the request interval for a band crossing or possible cache counts if cache usage was omitted. Account-level credits/rounding are not measured.",
+    "admission": "The shared ledger values all prompt at its uncached rate, ignores promotion and off-peak discounts, and keeps full reserves for unsettled requests. Credits are not CNY. Campaign totals apply new arms to the saved historical baseline."
+  },
+  "cny_per_million_uncached_cached_output": {
+    "glm-5.3-flash": [
+      "0.8",
+      "0.23",
+      "2.8"
+    ],
+    "glm-5.4": [
+      "8",
+      "2",
+      "28"
+    ]
+  },
+  "peak_standard_credits_per_10000_uncached_cached_output": {
+    "glm-5.3-flash": [
+      "2.3",
+      "0.56",
+      "8"
+    ],
+    "glm-5.4": [
+      "4.6",
+      "1.1",
+      "16"
+    ]
+  },
+  "ledger_micro_cny_per_prompt_output_token": {
+    "glm-5.3-flash": [
+      1,
+      3
+    ],
+    "glm-5.4": [
+      8,
+      28
+    ]
+  },
+  "ledger_microcredits_per_prompt_output_token": {
+    "glm-5.3-flash": [
+      230,
+      800
+    ],
+    "glm-5.4": [
+      460,
+      1600
+    ]
+  },
+  "arms": {
+    "formula-53flash-fixed": {
+      "model": "glm-5.3-flash",
+      "terminal": {
+        "kind": "completed"
+      },
+      "wire_usage_projection_crosschecked_calls": 17,
+      "counts_and_estimates": {
+        "requests": 17,
+        "settled": 17,
+        "prompt_tokens": 459788,
+        "completion_tokens": 54623,
+        "total_tokens": 514411,
+        "known_cached_input_tokens": 217984,
+        "cache_reported_calls": 17,
+        "prompt_tokens_on_cache_reported_calls": 459788,
+        "known_reasoning_tokens_within_completion": 45861,
+        "reasoning_reported_calls": 17,
+        "token_equivalent_cny_low": "0.39652392",
+        "token_equivalent_cny_high": "0.39652392",
+        "estimated_plan_credits_low": "27.8801060",
+        "estimated_plan_credits_high": "27.8801060",
+        "ledger_charge_micro_cny": 623657,
+        "ledger_quota_upper_microcredits": 149449640,
+        "cache_hit_percent_on_cache_reported_prompt": "47.4097"
+      },
+      "actors": {
+        "supervisor": {
+          "requests": 8,
+          "settled": 8,
+          "prompt_tokens": 162256,
+          "completion_tokens": 4907,
+          "total_tokens": 167163,
+          "known_cached_input_tokens": 124160,
+          "cache_reported_calls": 8,
+          "prompt_tokens_on_cache_reported_calls": 162256,
+          "known_reasoning_tokens_within_completion": 3023,
+          "reasoning_reported_calls": 8,
+          "token_equivalent_cny_low": "0.07277320",
+          "token_equivalent_cny_high": "0.07277320",
+          "estimated_plan_credits_low": "4.9101600",
+          "estimated_plan_credits_high": "4.9101600",
+          "ledger_charge_micro_cny": 176977,
+          "ledger_quota_upper_microcredits": 41244480,
+          "cache_hit_percent_on_cache_reported_prompt": "76.5211"
+        },
+        "reviewer-1": {
+          "requests": 3,
+          "settled": 3,
+          "prompt_tokens": 59047,
+          "completion_tokens": 13255,
+          "total_tokens": 72302,
+          "known_cached_input_tokens": 704,
+          "cache_reported_calls": 3,
+          "prompt_tokens_on_cache_reported_calls": 59047,
+          "known_reasoning_tokens_within_completion": 10088,
+          "reasoning_reported_calls": 3,
+          "token_equivalent_cny_low": "0.08395032",
+          "token_equivalent_cny_high": "0.08395032",
+          "estimated_plan_credits_low": "6.0155785",
+          "estimated_plan_credits_high": "6.0155785",
+          "ledger_charge_micro_cny": 98812,
+          "ledger_quota_upper_microcredits": 24184810,
+          "cache_hit_percent_on_cache_reported_prompt": "1.1923"
+        },
+        "author-2": {
+          "requests": 3,
+          "settled": 3,
+          "prompt_tokens": 95958,
+          "completion_tokens": 17428,
+          "total_tokens": 113386,
+          "known_cached_input_tokens": 35840,
+          "cache_reported_calls": 3,
+          "prompt_tokens_on_cache_reported_calls": 95958,
+          "known_reasoning_tokens_within_completion": 15602,
+          "reasoning_reported_calls": 3,
+          "token_equivalent_cny_low": "0.10513600",
+          "token_equivalent_cny_high": "0.10513600",
+          "estimated_plan_credits_low": "7.444145",
+          "estimated_plan_credits_high": "7.444145",
+          "ledger_charge_micro_cny": 148242,
+          "ledger_quota_upper_microcredits": 36012740,
+          "cache_hit_percent_on_cache_reported_prompt": "37.3497"
+        },
+        "reviewer-3": {
+          "requests": 3,
+          "settled": 3,
+          "prompt_tokens": 142527,
+          "completion_tokens": 19033,
+          "total_tokens": 161560,
+          "known_cached_input_tokens": 57280,
+          "cache_reported_calls": 3,
+          "prompt_tokens_on_cache_reported_calls": 142527,
+          "known_reasoning_tokens_within_completion": 17148,
+          "reasoning_reported_calls": 3,
+          "token_equivalent_cny_low": "0.1346644",
+          "token_equivalent_cny_high": "0.1346644",
+          "estimated_plan_credits_low": "9.5102225",
+          "estimated_plan_credits_high": "9.5102225",
+          "ledger_charge_micro_cny": 199626,
+          "ledger_quota_upper_microcredits": 48007610,
+          "cache_hit_percent_on_cache_reported_prompt": "40.1889"
+        }
+      },
+      "calls": [
+        {
+          "id": "b841dfc8f55b49b083118fe645b63b30",
+          "actor": "supervisor",
+          "state": "settled",
+          "started": "2026-11-27T01:49:31.957279+00:00",
+          "finished": "2026-11-27T01:49:38.787220+00:00",
+          "response_sha256": "280b0786a729c370afaab9e8927de6bda878749a34fac15530f074492b420f89",
+          "prompt_tokens": 1844,
+          "cached_tokens": 0,
+          "completion_tokens": 30,
+          "reasoning_tokens_within_completion": 24,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.0015592",
+          "token_equivalent_cny_high": "0.0015592",
+          "estimated_plan_credits_low": "0.11203",
+          "estimated_plan_credits_high": "0.11203"
+        },
+        {
+          "id": "6aaadc6833464d299ac99f2b396d6faa",
+          "actor": "supervisor",
+          "state": "settled",
+          "started": "2026-11-27T01:49:38.980343+00:00",
+          "finished": "2026-11-27T01:50:07.822169+00:00",
+          "response_sha256": "947c91aa7f66c5a282c102cb5a26df912bcfde6dc5bb968974475cca57c1231a",
+          "prompt_tokens": 10246,
+          "cached_tokens": 1792,
+          "completion_tokens": 1441,
+          "reasoning_tokens_within_completion": 1069,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.01121016",
+          "token_equivalent_cny_high": "0.01121016",
+          "estimated_plan_credits_low": "0.799393",
+          "estimated_plan_credits_high": "0.799393"
+        },
+        {
+          "id": "dfed531ebbf24ae09a44794d52d1a114",
+          "actor": "reviewer-1",
+          "state": "settled",
+          "started": "2026-11-27T01:50:07.999507+00:00",
+          "finished": "2026-11-27T01:52:43.992023+00:00",
+          "response_sha256": "1b188b841cdac033b958559dc2f72111a4cf76818305f9b6b180b4a463a681bb",
+          "prompt_tokens": 11658,
+          "cached_tokens": 0,
+          "completion_tokens": 10882,
+          "reasoning_tokens_within_completion": 9390,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.039796",
+          "token_equivalent_cny_high": "0.039796",
+          "estimated_plan_credits_low": "2.846735",
+          "estimated_plan_credits_high": "2.846735"
+        },
+        {
+          "id": "2d36ee4c2dc543e9a99d01c77c9cf978",
+          "actor": "reviewer-1",
+          "state": "settled",
+          "started": "2026-11-27T01:52:44.186398+00:00",
+          "finished": "2026-11-27T01:53:13.897602+00:00",
+          "response_sha256": "770405c95693d94db5315b71be635b0363ce795570cd49eaa7c9ea9a123aaa43",
+          "prompt_tokens": 22581,
+          "cached_tokens": 0,
+          "completion_tokens": 2149,
+          "reasoning_tokens_within_completion": 689,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.024082",
+          "token_equivalent_cny_high": "0.024082",
+          "estimated_plan_credits_low": "1.7282075",
+          "estimated_plan_credits_high": "1.7282075"
+        },
+        {
+          "id": "cc2ad1e4a43847e7b07465660e51d3ff",
+          "actor": "reviewer-1",
+          "state": "settled",
+          "started": "2026-11-27T01:53:14.083753+00:00",
+          "finished": "2026-11-27T01:53:21.808566+00:00",
+          "response_sha256": "33b895ae0e4eae49b3433f0b1a172d3a8b512e8f3ea37a65953cd364a3fb9173",
+          "prompt_tokens": 24808,
+          "cached_tokens": 704,
+          "completion_tokens": 224,
+          "reasoning_tokens_within_completion": 9,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.02007232",
+          "token_equivalent_cny_high": "0.02007232",
+          "estimated_plan_credits_low": "1.440636",
+          "estimated_plan_credits_high": "1.440636"
+        },
+        {
+          "id": "c0120d96dff34da39c48a362ecf21403",
+          "actor": "supervisor",
+          "state": "settled",
+          "started": "2026-11-27T01:53:21.973475+00:00",
+          "finished": "2026-11-27T01:53:27.366858+00:00",
+          "response_sha256": "9f6e27d276c260b1d6d6198764ac1907a1d2fa519ec8f8654c247fef74186899",
+          "prompt_tokens": 12237,
+          "cached_tokens": 10240,
+          "completion_tokens": 71,
+          "reasoning_tokens_within_completion": 45,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.0041516",
+          "token_equivalent_cny_high": "0.0041516",
+          "estimated_plan_credits_low": "0.2723875",
+          "estimated_plan_credits_high": "0.2723875"
+        },
+        {
+          "id": "215bd3164f2c4d2dac056c058b93e864",
+          "actor": "supervisor",
+          "state": "settled",
+          "started": "2026-11-27T01:53:27.527681+00:00",
+          "finished": "2026-11-27T01:53:44.739973+00:00",
+          "response_sha256": "afc4ec7141d17ff2817f41e5e2926dccf0e1f4550c6a250387ecffb03375b872",
+          "prompt_tokens": 19648,
+          "cached_tokens": 12224,
+          "completion_tokens": 841,
+          "reasoning_tokens_within_completion": 433,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.01110552",
+          "token_equivalent_cny_high": "0.01110552",
+          "estimated_plan_credits_low": "0.766216",
+          "estimated_plan_credits_high": "0.766216"
+        },
+        {
+          "id": "64f60d77c44e42e2ab21ddfc73b14550",
+          "actor": "author-2",
+          "state": "settled",
+          "started": "2026-11-27T01:53:44.931215+00:00",
+          "finished": "2026-11-27T01:55:59.025921+00:00",
+          "response_sha256": "49d3abf5b16abeb2c10f6ed111a5a026865e9da3cbf0b637a1edcf04c58d070d",
+          "prompt_tokens": 15852,
+          "cached_tokens": 704,
+          "completion_tokens": 7401,
+          "reasoning_tokens_within_completion": 7300,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.03300312",
+          "token_equivalent_cny_high": "0.03300312",
+          "estimated_plan_credits_low": "2.361066",
+          "estimated_plan_credits_high": "2.361066"
+        },
+        {
+          "id": "462918d2bd3e4410aff8c1e59ee76e9a",
+          "actor": "author-2",
+          "state": "settled",
+          "started": "2026-11-27T01:55:59.330829+00:00",
+          "finished": "2026-11-27T01:58:35.167473+00:00",
+          "response_sha256": "fd6c7e993155e0d8ab2bef88a9f0c67c88a8da3d4a52afbd180f6b248c1f7425",
+          "prompt_tokens": 35174,
+          "cached_tokens": 0,
+          "completion_tokens": 9683,
+          "reasoning_tokens_within_completion": 8273,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.0552516",
+          "token_equivalent_cny_high": "0.0552516",
+          "estimated_plan_credits_low": "3.959105",
+          "estimated_plan_credits_high": "3.959105"
+        },
+        {
+          "id": "319edd675b534bb8ba1d1f95f5f0d10d",
+          "actor": "author-2",
+          "state": "settled",
+          "started": "2026-11-27T01:58:35.348725+00:00",
+          "finished": "2026-11-27T01:58:45.439481+00:00",
+          "response_sha256": "c4030cbcc83ceaeab8d7342b4cdc59adf928107aba916cac9345fe079197efad",
+          "prompt_tokens": 44932,
+          "cached_tokens": 35136,
+          "completion_tokens": 344,
+          "reasoning_tokens_within_completion": 29,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.01688128",
+          "token_equivalent_cny_high": "0.01688128",
+          "estimated_plan_credits_low": "1.123974",
+          "estimated_plan_credits_high": "1.123974"
+        },
+        {
+          "id": "c540231a638149bbac405b42b53ba70d",
+          "actor": "supervisor",
+          "state": "settled",
+          "started": "2026-11-27T01:58:45.617748+00:00",
+          "finished": "2026-11-27T01:58:51.545051+00:00",
+          "response_sha256": "99733a8c029132a5eada05580c8cb3953d6ed21d371e7ea305bbb77b7213dd27",
+          "prompt_tokens": 21075,
+          "cached_tokens": 19648,
+          "completion_tokens": 127,
+          "reasoning_tokens_within_completion": 86,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.00601624",
+          "token_equivalent_cny_high": "0.00601624",
+          "estimated_plan_credits_low": "0.3825245",
+          "estimated_plan_credits_high": "0.3825245"
+        },
+        {
+          "id": "a7de3aed8c0840f2833f3f6ff8a21a77",
+          "actor": "supervisor",
+          "state": "settled",
+          "started": "2026-11-27T01:58:51.709424+00:00",
+          "finished": "2026-11-27T01:59:13.353712+00:00",
+          "response_sha256": "7eb4cba8093b749c5dd1a58e82c15994a1858a083a7777d12af4cd42bd52b19b",
+          "prompt_tokens": 28861,
+          "cached_tokens": 21056,
+          "completion_tokens": 1021,
+          "reasoning_tokens_within_completion": 636,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.01394568",
+          "token_equivalent_cny_high": "0.01394568",
+          "estimated_plan_credits_low": "0.9477715",
+          "estimated_plan_credits_high": "0.9477715"
+        },
+        {
+          "id": "cb829581d6794532aa879d1f914a2cbe",
+          "actor": "reviewer-3",
+          "state": "settled",
+          "started": "2026-11-27T01:59:13.557811+00:00",
+          "finished": "2026-11-27T02:03:45.508807+00:00",
+          "response_sha256": "18f5f4136d0bd1767a7f4583f13fa2fb30a1fde45d45ce34f46f34b0e0c44454",
+          "prompt_tokens": 25447,
+          "cached_tokens": 0,
+          "completion_tokens": 16361,
+          "reasoning_tokens_within_completion": 15482,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.0661684",
+          "token_equivalent_cny_high": "0.0661684",
+          "estimated_plan_credits_low": "4.7354025",
+          "estimated_plan_credits_high": "4.7354025"
+        },
+        {
+          "id": "1de6bc5645cc4a4bad689cfa0587660c",
+          "actor": "reviewer-3",
+          "state": "settled",
+          "started": "2026-11-27T02:03:47.907630+00:00",
+          "finished": "2026-11-27T02:04:27.463204+00:00",
+          "response_sha256": "d730e481d6af2f2a5a601404b3e786d7e27c58b976346b4ff5da4d51aab59690",
+          "prompt_tokens": 57292,
+          "cached_tokens": 0,
+          "completion_tokens": 2421,
+          "reasoning_tokens_within_completion": 1601,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.0526124",
+          "token_equivalent_cny_high": "0.0526124",
+          "estimated_plan_credits_low": "3.77849",
+          "estimated_plan_credits_high": "3.77849"
+        },
+        {
+          "id": "fecb49fa1bd547aba1016ded3151765f",
+          "actor": "reviewer-3",
+          "state": "settled",
+          "started": "2026-11-27T02:04:27.627757+00:00",
+          "finished": "2026-11-27T02:04:36.378432+00:00",
+          "response_sha256": "5b1afadc66e582e20ca0261caef8b86903e2fe50608ce735845634c012c6849a",
+          "prompt_tokens": 59788,
+          "cached_tokens": 57280,
+          "completion_tokens": 251,
+          "reasoning_tokens_within_completion": 65,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.0158836",
+          "token_equivalent_cny_high": "0.0158836",
+          "estimated_plan_credits_low": "0.99633",
+          "estimated_plan_credits_high": "0.99633"
+        },
+        {
+          "id": "81c7e9e4df0c42b4985e8509feaffeef",
+          "actor": "supervisor",
+          "state": "settled",
+          "started": "2026-11-27T02:04:36.562136+00:00",
+          "finished": "2026-11-27T02:04:44.183126+00:00",
+          "response_sha256": "b94f5b164e9baa48267539b21f8074f8ef1af53d01e5fefece66c00d6182cd90",
+          "prompt_tokens": 30411,
+          "cached_tokens": 28800,
+          "completion_tokens": 223,
+          "reasoning_tokens_within_completion": 172,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.0085372",
+          "token_equivalent_cny_high": "0.0085372",
+          "estimated_plan_credits_low": "0.5404325",
+          "estimated_plan_credits_high": "0.5404325"
+        },
+        {
+          "id": "de0c36a013dc4345a8d537278e8edaef",
+          "actor": "supervisor",
+          "state": "settled",
+          "started": "2026-11-27T02:04:44.343210+00:00",
+          "finished": "2026-11-27T02:05:06.921960+00:00",
+          "response_sha256": "f3a34578d55f4e179d36bb37bc171bc47da90c80b8c620615f26dd82c7e2c1ae",
+          "prompt_tokens": 37934,
+          "cached_tokens": 30400,
+          "completion_tokens": 1153,
+          "reasoning_tokens_within_completion": 558,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.0162476",
+          "token_equivalent_cny_high": "0.0162476",
+          "estimated_plan_credits_low": "1.089405",
+          "estimated_plan_credits_high": "1.089405"
+        }
+      ]
+    },
+    "formula-53flash-adaptive": {
+      "model": "glm-5.3-flash",
+      "terminal": {
+        "error": {
+          "code": "PI_AI_ERROR",
+          "message": "409: {\"type\":\"qfh_admission_refused\",\"message\":\"provider disabled by the owner's campaign instruction\"}"
+        },
+        "kind": "error"
+      },
+      "wire_usage_projection_crosschecked_calls": 20,
+      "counts_and_estimates": {
+        "requests": 20,
+        "settled": 20,
+        "prompt_tokens": 685905,
+        "completion_tokens": 83589,
+        "total_tokens": 769494,
+        "known_cached_input_tokens": 473088,
+        "cache_reported_calls": 20,
+        "prompt_tokens_on_cache_reported_calls": 685905,
+        "known_reasoning_tokens_within_completion": 61081,
+        "reasoning_reported_calls": 20,
+        "token_equivalent_cny_low": "0.51311304",
+        "token_equivalent_cny_high": "0.51311304",
+        "estimated_plan_credits_low": "35.5780095",
+        "estimated_plan_credits_high": "35.5780095",
+        "ledger_charge_micro_cny": 936672,
+        "ledger_quota_upper_microcredits": 224629350,
+        "cache_hit_percent_on_cache_reported_prompt": "68.9728"
+      },
+      "actors": {
+        "supervisor": {
+          "requests": 8,
+          "settled": 8,
+          "prompt_tokens": 173878,
+          "completion_tokens": 9841,
+          "total_tokens": 183719,
+          "known_cached_input_tokens": 138048,
+          "cache_reported_calls": 8,
+          "prompt_tokens_on_cache_reported_calls": 173878,
+          "known_reasoning_tokens_within_completion": 7743,
+          "reasoning_reported_calls": 8,
+          "token_equivalent_cny_low": "0.08796984",
+          "token_equivalent_cny_high": "0.08796984",
+          "estimated_plan_credits_low": "5.9610970",
+          "estimated_plan_credits_high": "5.9610970",
+          "ledger_charge_micro_cny": 203401,
+          "ledger_quota_upper_microcredits": 47864740,
+          "cache_hit_percent_on_cache_reported_prompt": "79.3936"
+        },
+        "reviewer-1": {
+          "requests": 5,
+          "settled": 5,
+          "prompt_tokens": 217412,
+          "completion_tokens": 47106,
+          "total_tokens": 264518,
+          "known_cached_input_tokens": 146304,
+          "cache_reported_calls": 5,
+          "prompt_tokens_on_cache_reported_calls": 217412,
+          "known_reasoning_tokens_within_completion": 32591,
+          "reasoning_reported_calls": 5,
+          "token_equivalent_cny_low": "0.22243312",
+          "token_equivalent_cny_high": "0.22243312",
+          "estimated_plan_credits_low": "15.5581660",
+          "estimated_plan_credits_high": "15.5581660",
+          "ledger_charge_micro_cny": 358730,
+          "ledger_quota_upper_microcredits": 87689560,
+          "cache_hit_percent_on_cache_reported_prompt": "67.2934"
+        },
+        "author-2": {
+          "requests": 7,
+          "settled": 7,
+          "prompt_tokens": 294615,
+          "completion_tokens": 26642,
+          "total_tokens": 321257,
+          "known_cached_input_tokens": 188736,
+          "cache_reported_calls": 7,
+          "prompt_tokens_on_cache_reported_calls": 294615,
+          "known_reasoning_tokens_within_completion": 20747,
+          "reasoning_reported_calls": 7,
+          "token_equivalent_cny_low": "0.20271008",
+          "token_equivalent_cny_high": "0.20271008",
+          "estimated_plan_credits_low": "14.0587465",
+          "estimated_plan_credits_high": "14.0587465",
+          "ledger_charge_micro_cny": 374541,
+          "ledger_quota_upper_microcredits": 89075050,
+          "cache_hit_percent_on_cache_reported_prompt": "64.0619"
+        }
+      },
+      "calls": [
+        {
+          "id": "069c6bcbbd924a16b8e9d007497dd5e8",
+          "actor": "supervisor",
+          "state": "settled",
+          "started": "2026-11-27T02:05:28.018074+00:00",
+          "finished": "2026-11-27T02:05:31.623868+00:00",
+          "response_sha256": "40e45f04f3e12008e230c63a7a3a7603529acc7d753dcc06bfa3f120b8149d7f",
+          "prompt_tokens": 1844,
+          "cached_tokens": 1792,
+          "completion_tokens": 27,
+          "reasoning_tokens_within_completion": 0,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.00052936",
+          "token_equivalent_cny_high": "0.00052936",
+          "estimated_plan_credits_low": "0.033478",
+          "estimated_plan_credits_high": "0.033478"
+        },
+        {
+          "id": "00f964a7cabc4cd1ab424e73c0c82673",
+          "actor": "supervisor",
+          "state": "settled",
+          "started": "2026-11-27T02:05:31.823582+00:00",
+          "finished": "2026-11-27T02:07:11.008578+00:00",
+          "response_sha256": "42d5dd34bbea8288cf356afd451cf5a7b17a514a5663e7872dd3b30e81d4869d",
+          "prompt_tokens": 10249,
+          "cached_tokens": 1792,
+          "completion_tokens": 5595,
+          "reasoning_tokens_within_completion": 4999,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.02284376",
+          "token_equivalent_cny_high": "0.02284376",
+          "estimated_plan_credits_low": "1.6303655",
+          "estimated_plan_credits_high": "1.6303655"
+        },
+        {
+          "id": "21e72612bc88420986cc10adb39955fd",
+          "actor": "reviewer-1",
+          "state": "settled",
+          "started": "2026-11-27T02:07:11.184907+00:00",
+          "finished": "2026-11-27T02:14:42.211756+00:00",
+          "response_sha256": "4e0ee510f19ce3278fbc18c58da11d762e7921ddd4acf23bf91c4ab57adaf9b0",
+          "prompt_tokens": 12071,
+          "cached_tokens": 0,
+          "completion_tokens": 31480,
+          "reasoning_tokens_within_completion": 27934,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.0978008",
+          "token_equivalent_cny_high": "0.0978008",
+          "estimated_plan_credits_low": "6.9900825",
+          "estimated_plan_credits_high": "6.9900825"
+        },
+        {
+          "id": "a08b8b1fb323455c9e080147be9ef5dc",
+          "actor": "reviewer-1",
+          "state": "settled",
+          "started": "2026-11-27T02:14:42.382721+00:00",
+          "finished": "2026-11-27T02:15:49.283991+00:00",
+          "response_sha256": "a768a2b836e1f834b3035d1fda2839982b37b444ed0add1250541baee94844a6",
+          "prompt_tokens": 43580,
+          "cached_tokens": 0,
+          "completion_tokens": 4920,
+          "reasoning_tokens_within_completion": 1399,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.04864",
+          "token_equivalent_cny_high": "0.04864",
+          "estimated_plan_credits_low": "3.48985",
+          "estimated_plan_credits_high": "3.48985"
+        },
+        {
+          "id": "09e7cda4dcde4955a92a793c25cb25c9",
+          "actor": "reviewer-1",
+          "state": "settled",
+          "started": "2026-11-27T02:15:49.441189+00:00",
+          "finished": "2026-11-27T02:17:00.896327+00:00",
+          "response_sha256": "ebb10c60a43c8b7ff5e61826b095585618483a0684a1a9b37f662afaf6ead5a1",
+          "prompt_tokens": 48529,
+          "cached_tokens": 43520,
+          "completion_tokens": 5723,
+          "reasoning_tokens_within_completion": 2194,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.0300412",
+          "token_equivalent_cny_high": "0.0300412",
+          "estimated_plan_credits_low": "2.0418975",
+          "estimated_plan_credits_high": "2.0418975"
+        },
+        {
+          "id": "59e037dd022049a59f50d9242bf42f04",
+          "actor": "reviewer-1",
+          "state": "settled",
+          "started": "2026-11-27T02:17:01.089528+00:00",
+          "finished": "2026-11-27T02:17:54.291768+00:00",
+          "response_sha256": "a41327e86deff04746836e8652100bc834b585c18ecc6b187e16616d28607be6",
+          "prompt_tokens": 54293,
+          "cached_tokens": 48512,
+          "completion_tokens": 4573,
+          "reasoning_tokens_within_completion": 1043,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.02858696",
+          "token_equivalent_cny_high": "0.02858696",
+          "estimated_plan_credits_low": "1.9261755",
+          "estimated_plan_credits_high": "1.9261755"
+        },
+        {
+          "id": "e50bbe8ba3dd4f50942701f0e6e0fd23",
+          "actor": "reviewer-1",
+          "state": "settled",
+          "started": "2026-11-27T02:17:54.486357+00:00",
+          "finished": "2026-11-27T02:18:06.006424+00:00",
+          "response_sha256": "ab2087e6b4a4662a567133e7ee0230313621e6c372f8670a0a41d179ec3651f8",
+          "prompt_tokens": 58939,
+          "cached_tokens": 54272,
+          "completion_tokens": 410,
+          "reasoning_tokens_within_completion": 21,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.01736416",
+          "token_equivalent_cny_high": "0.01736416",
+          "estimated_plan_credits_low": "1.1101605",
+          "estimated_plan_credits_high": "1.1101605"
+        },
+        {
+          "id": "03a6d671a40a4829a1f9f05751e24914",
+          "actor": "supervisor",
+          "state": "settled",
+          "started": "2026-11-27T02:18:06.293264+00:00",
+          "finished": "2026-11-27T02:18:13.016616+00:00",
+          "response_sha256": "0356c81f7bf329b80d3f6890f43e2c4b3032f487edf10b2bfd77499cbcce8291",
+          "prompt_tokens": 16792,
+          "cached_tokens": 10240,
+          "completion_tokens": 132,
+          "reasoning_tokens_within_completion": 75,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.0079664",
+          "token_equivalent_cny_high": "0.0079664",
+          "estimated_plan_credits_low": "0.5465",
+          "estimated_plan_credits_high": "0.5465"
+        },
+        {
+          "id": "43df912950274437bf58636599da561a",
+          "actor": "supervisor",
+          "state": "settled",
+          "started": "2026-11-27T02:18:13.173988+00:00",
+          "finished": "2026-11-27T02:18:28.279088+00:00",
+          "response_sha256": "6a78096594cb2f7505ad4fae2fac3042d0115142872aa0e7ba4e67962627eae8",
+          "prompt_tokens": 24051,
+          "cached_tokens": 16768,
+          "completion_tokens": 649,
+          "reasoning_tokens_within_completion": 415,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.01150024",
+          "token_equivalent_cny_high": "0.01150024",
+          "estimated_plan_credits_low": "0.7833245",
+          "estimated_plan_credits_high": "0.7833245"
+        },
+        {
+          "id": "5fc57e62251846db829296bd8aa19159",
+          "actor": "supervisor",
+          "state": "settled",
+          "started": "2026-11-27T02:18:28.704375+00:00",
+          "finished": "2026-11-27T02:18:39.018176+00:00",
+          "response_sha256": "aa3dc2d945d4187227c1154d330d16c3177f643ca0ec72e3e4043713535fd1b5",
+          "prompt_tokens": 26760,
+          "cached_tokens": 24000,
+          "completion_tokens": 352,
+          "reasoning_tokens_within_completion": 258,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.0087136",
+          "token_equivalent_cny_high": "0.0087136",
+          "estimated_plan_credits_low": "0.5651",
+          "estimated_plan_credits_high": "0.5651"
+        },
+        {
+          "id": "3bcffb7cb8ca44c68ac4044a1a1fb52d",
+          "actor": "supervisor",
+          "state": "settled",
+          "started": "2026-11-27T02:18:39.174409+00:00",
+          "finished": "2026-11-27T02:19:13.169531+00:00",
+          "response_sha256": "a7d61193b58e8b49623521f30cc05fddd7f9080b19f3e8dd23fec904089c9e49",
+          "prompt_tokens": 27124,
+          "cached_tokens": 26752,
+          "completion_tokens": 1606,
+          "reasoning_tokens_within_completion": 1061,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.01094736",
+          "token_equivalent_cny_high": "0.01094736",
+          "estimated_plan_credits_low": "0.717118",
+          "estimated_plan_credits_high": "0.717118"
+        },
+        {
+          "id": "26efd9cb2d414bca8bbde9fceffc8df2",
+          "actor": "author-2",
+          "state": "settled",
+          "started": "2026-11-27T02:19:13.360284+00:00",
+          "finished": "2026-11-27T02:21:30.531828+00:00",
+          "response_sha256": "a327ac3183654fb8535b70fed88614caa24e23e11a8304d97a506bd51581c2a8",
+          "prompt_tokens": 18258,
+          "cached_tokens": 0,
+          "completion_tokens": 8985,
+          "reasoning_tokens_within_completion": 8772,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.0397644",
+          "token_equivalent_cny_high": "0.0397644",
+          "estimated_plan_credits_low": "2.846835",
+          "estimated_plan_credits_high": "2.846835"
+        },
+        {
+          "id": "3653678599614521998dd27b7c84f7cc",
+          "actor": "author-2",
+          "state": "settled",
+          "started": "2026-11-27T02:21:30.702078+00:00",
+          "finished": "2026-11-27T02:22:32.551570+00:00",
+          "response_sha256": "c13ae85927bf28e856fa10720d9ddd68e2b40710a15982640c8460b6ad0034fe",
+          "prompt_tokens": 32082,
+          "cached_tokens": 0,
+          "completion_tokens": 4193,
+          "reasoning_tokens_within_completion": 2806,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.037406",
+          "token_equivalent_cny_high": "0.037406",
+          "estimated_plan_credits_low": "2.683315",
+          "estimated_plan_credits_high": "2.683315"
+        },
+        {
+          "id": "ad1cd6aa8ae947aa8f04218043d91fab",
+          "actor": "author-2",
+          "state": "settled",
+          "started": "2026-11-27T02:22:32.729695+00:00",
+          "finished": "2026-11-27T02:23:35.218795+00:00",
+          "response_sha256": "24eee66d20797591e8c39628aeae4b65be7a39c5a5420861028b7eb9512aed53",
+          "prompt_tokens": 36294,
+          "cached_tokens": 1472,
+          "completion_tokens": 2950,
+          "reasoning_tokens_within_completion": 2902,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.03645616",
+          "token_equivalent_cny_high": "0.03645616",
+          "estimated_plan_credits_low": "2.612873",
+          "estimated_plan_credits_high": "2.612873"
+        },
+        {
+          "id": "c4bca9aed88f453ba809c101ab10886d",
+          "actor": "author-2",
+          "state": "settled",
+          "started": "2026-11-27T02:23:35.379679+00:00",
+          "finished": "2026-11-27T02:25:00.319930+00:00",
+          "response_sha256": "1ceed8766777973f5f4ae2f365cf201ac7a812dd2ee57d946f5bffcbfdcbe8fb",
+          "prompt_tokens": 46577,
+          "cached_tokens": 36288,
+          "completion_tokens": 4716,
+          "reasoning_tokens_within_completion": 3425,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.02978224",
+          "token_equivalent_cny_high": "0.02978224",
+          "estimated_plan_credits_low": "2.0428495",
+          "estimated_plan_credits_high": "2.0428495"
+        },
+        {
+          "id": "6cf8815448694a6fbf0a3ef6ab23e2c1",
+          "actor": "author-2",
+          "state": "settled",
+          "started": "2026-11-27T02:25:00.484534+00:00",
+          "finished": "2026-11-27T02:25:30.874049+00:00",
+          "response_sha256": "e17984f24d797602767b42b9e530d7cc62373577fd67c6ada3c215ede2b45800",
+          "prompt_tokens": 51312,
+          "cached_tokens": 46528,
+          "completion_tokens": 1848,
+          "reasoning_tokens_within_completion": 549,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.01970304",
+          "token_equivalent_cny_high": "0.01970304",
+          "estimated_plan_credits_low": "1.296072",
+          "estimated_plan_credits_high": "1.296072"
+        },
+        {
+          "id": "ac9faa74bd064a4f8722b8ef4802ff6f",
+          "actor": "author-2",
+          "state": "settled",
+          "started": "2026-11-27T02:25:31.061856+00:00",
+          "finished": "2026-11-27T02:26:25.800763+00:00",
+          "response_sha256": "7ff83bbc765ac94af16dad1147b2ea483d26904d00976a1108a136bc8b16bf01",
+          "prompt_tokens": 53246,
+          "cached_tokens": 51264,
+          "completion_tokens": 3526,
+          "reasoning_tokens_within_completion": 2215,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.02324912",
+          "token_equivalent_cny_high": "0.02324912",
+          "estimated_plan_credits_low": "1.536861",
+          "estimated_plan_credits_high": "1.536861"
+        },
+        {
+          "id": "4187c10da4aa4473bc7cc2f1f296c147",
+          "actor": "author-2",
+          "state": "settled",
+          "started": "2026-11-27T02:26:25.986430+00:00",
+          "finished": "2026-11-27T02:26:42.019298+00:00",
+          "response_sha256": "88f50db1f763f89a6f8d7c843c14184ca250e3bdf212700cdbde46876e0866c5",
+          "prompt_tokens": 56846,
+          "cached_tokens": 53184,
+          "completion_tokens": 424,
+          "reasoning_tokens_within_completion": 78,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.01634912",
+          "token_equivalent_cny_high": "0.01634912",
+          "estimated_plan_credits_low": "1.039941",
+          "estimated_plan_credits_high": "1.039941"
+        },
+        {
+          "id": "c0f9cc4afd7d46458f0672b3615ca1d9",
+          "actor": "supervisor",
+          "state": "settled",
+          "started": "2026-11-27T02:26:42.185728+00:00",
+          "finished": "2026-11-27T02:26:48.330637+00:00",
+          "response_sha256": "1089bbf54227086c3acb75fcfe0a6f35af9ae946c2f7b2f46fbaa30d5747472d",
+          "prompt_tokens": 29667,
+          "cached_tokens": 27072,
+          "completion_tokens": 95,
+          "reasoning_tokens_within_completion": 52,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.00856856",
+          "token_equivalent_cny_high": "0.00856856",
+          "estimated_plan_credits_low": "0.5472205",
+          "estimated_plan_credits_high": "0.5472205"
+        },
+        {
+          "id": "0ab3d160cc6d44a193afa3d1532a6b2e",
+          "actor": "supervisor",
+          "state": "settled",
+          "started": "2026-11-27T02:26:48.503037+00:00",
+          "finished": "2026-11-27T02:27:16.973741+00:00",
+          "response_sha256": "5f1e9c05b93880cc2f644c195cfda24b5b7af2ed7d7ba2b9e55c693eced88462",
+          "prompt_tokens": 37391,
+          "cached_tokens": 29632,
+          "completion_tokens": 1385,
+          "reasoning_tokens_within_completion": 883,
+          "time_and_promotion_multipliers": [
+            "0.25"
+          ],
+          "token_equivalent_cny_low": "0.01690056",
+          "token_equivalent_cny_high": "0.01690056",
+          "estimated_plan_credits_low": "1.1379905",
+          "estimated_plan_credits_high": "1.1379905"
+        }
+      ]
+    },
+    "formula-54-fixed": {
+      "model": "glm-5.4",
+      "terminal": "explicitly closed without requests",
+      "wire_usage_projection_crosschecked_calls": 0,
+      "counts_and_estimates": {
+        "cache_hit_percent_on_cache_reported_prompt": null
+      },
+      "actors": {},
+      "calls": []
+    },
+    "formula-54-adaptive": {
+      "model": "glm-5.4",
+      "terminal": "explicitly closed without requests",
+      "wire_usage_projection_crosschecked_calls": 0,
+      "counts_and_estimates": {
+        "cache_hit_percent_on_cache_reported_prompt": null
+      },
+      "actors": {},
+      "calls": []
+    }
+  },
+  "total": {
+    "requests": 37,
+    "settled": 37,
+    "prompt_tokens": 1145693,
+    "completion_tokens": 138212,
+    "total_tokens": 1283905,
+    "known_cached_input_tokens": 691072,
+    "cache_reported_calls": 37,
+    "prompt_tokens_on_cache_reported_calls": 1145693,
+    "known_reasoning_tokens_within_completion": 106942,
+    "reasoning_reported_calls": 37,
+    "token_equivalent_cny_low": "0.90963696",
+    "token_equivalent_cny_high": "0.90963696",
+    "estimated_plan_credits_low": "63.4581155",
+    "estimated_plan_credits_high": "63.4581155",
+    "ledger_charge_micro_cny": 1560329,
+    "ledger_quota_upper_microcredits": 374078990,
+    "cache_hit_percent_on_cache_reported_prompt": "60.3191"
+  },
+  "campaign_admission": {
+    "original_cap_cny": "200",
+    "historical_accounted_micro_cny": 101185168,
+    "historical_reserved_micro_cny": 14090240,
+    "historical_rows": 501,
+    "after_arms_accounted_micro_cny": 102745497,
+    "after_arms_reserved_micro_cny": 14090240,
+    "after_arms_unreserved_micro_cny": 83164263,
+    "owner_reported_prior_invoice_micro_cny": 20350000,
+    "historical_fingerprints_verified": 501,
+    "new_campaign_rows_equal_scope": true,
+    "database_accounted_micro_cny": 102745497,
+    "database_reserved_micro_cny": 14090240
+  }
+}

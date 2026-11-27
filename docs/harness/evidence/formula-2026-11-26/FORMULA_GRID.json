@@ -1,0 +1,22 @@
+{
+  "verified_specs": 1292,
+  "volatility_normalized_omissions_rejected": 1216,
+  "directions": [
+    -1,
+    1
+  ],
+  "lookbacks": [
+    2,
+    20
+  ],
+  "volatility_windows": [
+    5,
+    20
+  ],
+  "filters": [
+    null,
+    0.12
+  ],
+  "all_spec_hashes_sha256": "393242ac4dc8d1b1cf5d6cf9f34fd00441f308dfc0bc83e36c858585b4a88536",
+  "scope": "Offline renderer and independent parser across every allowed integer window and sign, with two filter settings."
+}
