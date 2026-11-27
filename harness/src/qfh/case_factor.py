@@ -87,16 +87,39 @@ def price_profile(rows):
     return result
 
 
+def score_expression(spec):
+    expression = f"{spec.direction} * (close[t]/close[t-{spec.lookback}] - 1)"
+    if spec.normalization == "realized_volatility":
+        expression += (
+            f" / (sample_sd(last {spec.volatility_window} one-observation simple returns)"
+            f" * sqrt({spec.lookback}))"
+        )
+    return expression
+
+
+def formula_receipt(spec):
+    description = (
+        f"Multiply the simple close-to-close return over {spec.lookback} observed intervals "
+        f"by {spec.direction}."
+    )
+    if spec.normalization == "realized_volatility":
+        description += (
+            f" Divide by the product of the sample standard deviation of the last "
+            f"{spec.volatility_window} one-observation simple returns and the square root "
+            f"of the return lookback ({spec.lookback})."
+        )
+    return {
+        "schema": "qfh.formula.v1",
+        "spec_sha256": digest(spec.model_dump()),
+        "expression": score_expression(spec),
+        "description": description,
+    }
+
+
 def definition(spec, symbols, hypothesis):
     return CandidateDefinition(
         name="Trailing close-return research candidate",
-        expression=f"{spec.direction} * (close[t]/close[t-{spec.lookback}] - 1)"
-        + (
-            f" / (sample_sd(last {spec.volatility_window} one-observation simple returns)"
-            f" * sqrt({spec.lookback}))"
-            if spec.normalization != "none"
-            else ""
-        ),
+        expression=score_expression(spec),
         input_units="Unadjusted close in CNY/share; simple returns and final score dimensionless.",
         availability_rule="Use only observed closes at or before signal close t. "
         "Current historical download is not a vintage archive.",

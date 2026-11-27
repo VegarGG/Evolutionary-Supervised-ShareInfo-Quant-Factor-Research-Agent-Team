@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 from collections import Counter
 from decimal import Decimal, localcontext
 
@@ -92,6 +93,32 @@ def summary_checks(summary, rows):
         )
 
 
+def check_formula(receipt, spec):
+    """Decode the published expression and prose independently of the renderer."""
+    assert receipt["schema"] == "qfh.formula.v1" and receipt["spec_sha256"] == digest(spec)
+    expression = r"(-?1) \* \(close\[t\]/close\[t-(\d+)\] - 1\)"
+    prose = r"Multiply the simple close-to-close return over (\d+) observed intervals by (-?1)\."
+    expected = [spec["direction"], spec["lookback"]]
+    prose_expected = list(reversed(expected))
+    if spec["normalization"] == "realized_volatility":
+        expression += (
+            r" / \(sample_sd\(last (\d+) one-observation simple returns\) \* sqrt\((\d+)\)\)"
+        )
+        prose += (
+            r" Divide by the product of the sample standard deviation of the last "
+            r"(\d+) one-observation simple returns and the square root of the return lookback "
+            r"\((\d+)\)\."
+        )
+        expected.extend([spec["volatility_window"], spec["lookback"]])
+        prose_expected.extend([spec["volatility_window"], spec["lookback"]])
+    for field, pattern, operands in (
+        ("expression", expression, expected),
+        ("description", prose, prose_expected),
+    ):
+        match = re.fullmatch(pattern, receipt[field])
+        assert match and list(map(int, match.groups())) == operands, field
+
+
 def audit(directory):
     policy = json.loads((directory / "package.json").read_bytes())
     episode = policy["episode"]
@@ -116,7 +143,11 @@ def audit(directory):
         event = next(e for e in events if path.stem == "calculation-" + e["id"])
         computed_body = {k: v for k, v in saved.items() if k != "rows"}
         extra = set(event["body"]) - set(computed_body)
-        assert extra in (set(), {"comparison_parent_id", "comparisons"})
+        if policy.get("formula_contract") == "host-v1":
+            assert extra == {"comparison_parent_id", "comparisons", "formula"}
+            check_formula(event["body"]["formula"], saved["spec"])
+        else:
+            assert extra in (set(), {"comparison_parent_id", "comparisons"})
         assert computed_body == {k: v for k, v in event["body"].items() if k not in extra}
         assert digest(saved["spec"]) == saved["spec_sha256"]
         assert digest(saved["rows"]) == saved["summary"]["score_rows_sha256"]
@@ -149,7 +180,7 @@ def audit(directory):
                 "status": "pass",
             }
         )
-    report_check = audit_report(directory, episode, events)
+    report_check = audit_report(directory, episode, events, policy.get("formula_contract"))
     return {
         "status": "pass",
         "method": "independent 50-digit Decimal calculation",
@@ -170,7 +201,7 @@ def audit(directory):
     }
 
 
-def audit_report(directory, episode, events):
+def audit_report(directory, episode, events, formula_contract=None):
     """Check the saved report independently of its builder and renderer."""
     path = directory / "FINAL_REPORT.json"
     if not path.exists():
@@ -193,6 +224,10 @@ def audit_report(directory, episode, events):
     assert digest(pinned) == body["facts_sha256"] == body["model_proposal"]["facts_sha256"]
     assert pinned["data_snapshot_sha256"] == episode["data_snapshot_sha256"]
     assert pinned["spec"] == inspection["body"]["spec"] == head["body"]["spec"]
+    if formula_contract == "host-v1":
+        assert body["formula"] == inspection["body"]["formula"]
+        assert body["formula"]["expression"] == body["definition"]["expression"]
+        check_formula(body["formula"], pinned["spec"])
     assert pinned["spec_sha256"] == digest(pinned["spec"]) == inspection["body"]["spec_sha256"]
     assert pinned["score_rows_sha256"] == inspection["body"]["summary"]["score_rows_sha256"]
     assert pinned["units"] == {
@@ -311,6 +346,11 @@ def audit_report(directory, episode, events):
             "independent counts",
             "units and evidence states",
             "inspection provenance",
-        ],
+        ]
+        + (
+            ["formula expression and description match executable operands"]
+            if formula_contract == "host-v1"
+            else []
+        ),
         "limits": "Qualitative interpretation still requires independent semantic review.",
     }

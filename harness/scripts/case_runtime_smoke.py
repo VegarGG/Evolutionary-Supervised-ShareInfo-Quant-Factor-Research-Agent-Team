@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+from typing import get_args
 from unittest.mock import patch
 
 import yaml
@@ -13,7 +14,7 @@ from qfh.budget import ProviderAdmission
 from qfh.case_factor import FactorSpec, definition
 from qfh.case_report import facts
 from qfh.case_research import CaseEpisode, CasePolicy, CaseResearch
-from qfh.coding_plan import CodingPolicy
+from qfh.coding_plan import CodingModel, CodingPolicy
 from qfh.research import Research
 from qfh.shared_state import atomic_new, digest
 
@@ -244,12 +245,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--port", type=int, default=3081)
-    parser.add_argument("--model", choices=["glm-5.3-flash", "glm-5.3"], default="glm-5.3-flash")
+    parser.add_argument("--model", choices=get_args(CodingModel), default="glm-5.3-flash")
     parser.add_argument("--effort", choices=["low", "high", "max"], default="low")
     parser.add_argument("--output-cap", type=int, choices=[16384, 32768], default=16384)
     parser.add_argument("--protocol", choices=["bounded-v2", "structured-v3"], default="bounded-v2")
     parser.add_argument("--reference-mode", choices=["hashes", "task_bound"], default="hashes")
     parser.add_argument("--evidence-contract", choices=["legacy", "typed-v1"], default="legacy")
+    parser.add_argument("--formula-contract", choices=["legacy", "host-v1"], default="legacy")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     private = args.directory.resolve()
@@ -270,11 +272,12 @@ if __name__ == "__main__":
             / "configs"
             / (
                 "glm53-coding-unseen-2026-11-16.yaml"
-                if args.model == "glm-5.3"
+                if args.model in ("glm-5.3", "glm-5.4")
                 else "glm-coding-unseen-2026-11-16.yaml"
             )
         ).read_text()
     )
+    raw["model"] = args.model
     raw["starts_at"] = "2000-01-01T00:00:00Z"
     raw["reasoning_effort"] = args.effort
     research.activate_model_route(CodingPolicy.model_validate(raw))
@@ -327,6 +330,7 @@ if __name__ == "__main__":
         protocol=args.protocol,
         reference_mode=args.reference_mode,
         evidence_contract=args.evidence_contract,
+        formula_contract=args.formula_contract,
     )
     package = private / "package.json"
     atomic_new(package, policy.model_dump())

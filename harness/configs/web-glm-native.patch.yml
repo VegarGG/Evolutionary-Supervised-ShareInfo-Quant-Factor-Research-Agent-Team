@@ -15,3 +15,7 @@
             contextWindow: 1048576
             maxTokens: !!js Number(process.env.QFH_MAX_TOKENS)
             input: [text]
+            # The pinned DSH catalog predates GLM 5.4. Declare the native
+            # selectable levels and their provider wire spellings explicitly.
+            reasoningEfforts: {low: low, high: high, max: max}
+            compat: {thinkingFormat: zai, supportsReasoningEffort: true}

@@ -10,12 +10,13 @@ import json
 import threading
 from datetime import timedelta
 from pathlib import Path
+from typing import get_args
 from unittest.mock import patch
 
 import yaml
 from start_research_ui import serve
 
-from qfh.coding_plan import CodingPolicy
+from qfh.coding_plan import CodingModel, CodingPolicy
 from qfh.data_gateway import DataPolicy, dispatch
 from qfh.evidence import canonical
 from qfh.research import Research
@@ -37,7 +38,7 @@ class Response:
         pass
 
     def iter_lines(self):
-        if self.model in ("glm-5.3-flash", "glm-5.3"):
+        if self.model in get_args(CodingModel):
             delta = (
                 {
                     "role": "assistant",

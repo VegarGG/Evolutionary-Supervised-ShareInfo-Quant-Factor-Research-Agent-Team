@@ -54,16 +54,41 @@ def finding_issues(finding, pinned):
     return issues
 
 
-def comparison_issues(submission):
-    """Enforce the measured-comparison boundary for the recorded claim family."""
+def proposal_texts(submission):
     texts = [
         ("hypothesis.text", submission.hypothesis.text),
         ("rationale.text", submission.rationale.text),
     ]
     texts += [(f"decisions[{i}].reason", d.reason) for i, d in enumerate(submission.decisions)]
     texts += [(f"issue_resolutions[{i}]", t) for i, t in enumerate(submission.issue_resolutions)]
+    return texts
+
+
+def formula_prose_issues(texts):
+    """Keep explicit score equations in the host-owned portion of the report."""
     issues = []
     for field, text in texts:
+        if re.search(
+            r"\b(?:divid(?:e|es|ed|ing)|scaled?|normaliz(?:e|es|ed))\b"
+            r"[^.!?;\n]{0,70}\bby\b[^.!?;\n]{0,80}"
+            r"(?:volatility|standard deviation|\bsd\b|square root|sqrt)"
+            r"|\b(?:return|score)s?\s*(?:/|over)\s*"
+            r"(?:the\s+)?(?:[\w-]+\s+){0,4}(?:volatility|standard deviation|sd)\b"
+            r"|\b(?:denominator\s+(?:is|equals|consists)|sqrt\s*\(|close\s*\[)",
+            text,
+            re.IGNORECASE,
+        ):
+            issues.append(
+                f"Formula description in {field}: use the host formula receipt for the "
+                "calculation and explain only your research motivation or limitation here."
+            )
+    return issues
+
+
+def comparison_issues(submission):
+    """Enforce the measured-comparison boundary for the recorded claim family."""
+    issues = []
+    for field, text in proposal_texts(submission):
         # A parameter equality in one clause says nothing about dispersion in
         # another. This is a bounded claim grammar, not a semantic proof.
         for sentence in re.split(r"[.,;\n]", text.lower()):

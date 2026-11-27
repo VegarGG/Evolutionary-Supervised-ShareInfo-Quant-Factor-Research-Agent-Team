@@ -22,7 +22,9 @@ def call_actor(call):
     return call["step"].removesuffix(":ack").split(":")[-1]
 
 
-def export(private, package_id, output=None, *, case=False, allow_unresolved=False):
+def export(
+    private, package_id, output=None, *, case=False, allow_unresolved=False, server_manifest=None
+):
     profile = "case" if case else "adaptive"
     directory = private / ("cases" if case else "adaptive") / package_id
     output = output or directory
@@ -47,10 +49,20 @@ def export(private, package_id, output=None, *, case=False, allow_unresolved=Fal
     for path in (private / "research/servers").glob("*/manifest.json"):
         manifest = json.loads(path.read_bytes())
         package = manifest.get(f"{profile}_package")
-        if package and package["package_id"] == package_id:
+        if (
+            package
+            and package["package_id"] == package_id
+            and (server_manifest is None or path.resolve() == server_manifest.resolve())
+        ):
             servers.append((path.parent, manifest))
     assert len(servers) == 1, "Record explicit restart attribution before exporting"
     server, manifest = servers[0]
+    if server_manifest is not None:
+        # A selected launch must predate every dispatched call in its package.
+        assert all(
+            datetime.fromisoformat(c["started"]) >= datetime.fromisoformat(manifest["started_at"])
+            for c in calls
+        )
     route = CodingPolicy.model_validate(manifest["active_model_route"])
     assert route.id == policy.route_id
     assert manifest[f"{profile}_package"] == policy.model_dump(exclude_unset=True)

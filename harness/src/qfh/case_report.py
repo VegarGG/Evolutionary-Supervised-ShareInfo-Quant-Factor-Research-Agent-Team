@@ -264,6 +264,7 @@ def render(report, review_id):
         "",
         "COMPUTED FACTS",
         body["definition"]["expression"],
+        *([body["formula"]["description"]] if "formula" in body else []),
         body["definition"]["input_units"],
         f"Rows changed from initial: {pinned['changed_rows_from_initial']}",
     ]

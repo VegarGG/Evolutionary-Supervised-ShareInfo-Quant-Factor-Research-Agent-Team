@@ -10,6 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from qfh.budget import BudgetRefused, Ledger, Usage
 
+CodingModel = Literal["glm-5.3-flash", "glm-5.3", "glm-5.4"]
+
 
 def read_coding_credential(private):
     """Operator-only read of the exact native DSH reference; never use env fallbacks."""
@@ -78,7 +80,7 @@ class CodingPolicy(BaseModel):
     funding: Literal["coding_plan"]
     platform: Literal["bigmodel-cn"]
     subscription_tier: Literal["Pro"]
-    model: Literal["glm-5.3-flash", "glm-5.3"]
+    model: CodingModel
     endpoint: Literal[
         "https://open.bigmodel.cn/api/anthropic/v1/messages",
         "https://open.bigmodel.cn/api/coding/paas/v4/chat/completions",
@@ -111,11 +113,13 @@ class CodingPolicy(BaseModel):
 
     @model_validator(mode="after")
     def bounded_window(self):
-        if self.model == "glm-5.3" and (
+        if self.model in ("glm-5.3", "glm-5.4") and (
             self.cash_input_micro_cny_per_token is None
             or self.cash_output_micro_cny_per_token is None
         ):
-            raise ValueError("GLM 5.3 requires an explicit model-specific cash exposure policy")
+            raise ValueError(
+                f"{self.model} requires an explicit model-specific cash exposure policy"
+            )
         if (self.transport == "openai-completions") != self.endpoint.endswith("chat/completions"):
             raise ValueError("transport must match the approved Coding Plan endpoint")
         if not self.starts_at.tzinfo:
@@ -226,7 +230,6 @@ class CodingLedger(Ledger):
             or call["charged"] is not None
             or call["reserved"] <= 0
             or detail.get("error_type") != "ConnectTimeout"
-            or detail.get("model") != self.coding.model
             or detail.get("endpoint") != self.coding.endpoint
             or detail.get("quota_settled_upper_microcredits") is not None
             or detail.get("quota_reserved_microcredits", 0) <= 0
@@ -237,7 +240,8 @@ class CodingLedger(Ledger):
         raw = (wire / "request.json").read_bytes()
         if (
             hashlib.sha256(raw).hexdigest() != item.request_sha256
-            or json.loads(raw).get("model") != self.coding.model
+            or not detail.get("model")
+            or json.loads(raw).get("model") != detail["model"]
         ):
             raise BudgetRefused("reserved timeout request evidence changed")
         return item

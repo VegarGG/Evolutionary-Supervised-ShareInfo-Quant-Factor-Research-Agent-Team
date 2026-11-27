@@ -189,7 +189,33 @@ def test_carried_unknown_still_counts_fully_against_original_cash_ceiling(tmp_pa
     assert old.snapshot() == before
 
 
-@pytest.mark.parametrize("damage", ["request", "http", "stream", "fingerprint", "read_timeout"])
+def test_model_switch_preserves_matching_historical_timeout(tmp_path):
+    old, new, _, call = reserved_connection_fixture(tmp_path)
+    switched = CodingLedger(
+        old,
+        CodingPolicy.model_validate(
+            {
+                **new.coding.model_dump(),
+                "model": "glm-5.4",
+                "cash_package_micro_cny": 40_000_000,
+                "cash_input_micro_cny_per_token": 8,
+                "cash_output_micro_cny_per_token": 28,
+            }
+        ),
+    )
+    before = old.snapshot()["unresolved_micro_cny"]
+    switched.reserve("new-model", "fresh", NOW, output_tokens=128)
+    switched.settle(
+        "new-model", Usage(input_uncached=1, input_cached=0, input_cache_write=0, output=1)
+    )
+    snapshot = old.snapshot()
+    assert next(c for c in snapshot["calls"] if c["id"] == "lost") == call
+    assert snapshot["unresolved_micro_cny"] == before
+
+
+@pytest.mark.parametrize(
+    "damage", ["request", "http", "stream", "fingerprint", "read_timeout", "wrong_model"]
+)
 def test_reserved_connection_carry_rejects_changed_or_post_http_evidence(tmp_path, damage):
     old, new, wire, call = reserved_connection_fixture(tmp_path)
     if damage == "request":
@@ -200,7 +226,10 @@ def test_reserved_connection_carry_rejects_changed_or_post_http_evidence(tmp_pat
         call = {**call, "reserved": call["reserved"] - 1}
     else:
         detail = coding_detail(call)
-        detail["error_type"] = "ReadTimeout"
+        if damage == "wrong_model":
+            detail["model"] = "glm-5.4"
+        else:
+            detail["error_type"] = "ReadTimeout"
         call = {**call, "detail": json.dumps(detail)}
         item = new.coding.reserved_connection_timeouts[0].model_copy(
             update={"call_sha256": call_fingerprint(call)}

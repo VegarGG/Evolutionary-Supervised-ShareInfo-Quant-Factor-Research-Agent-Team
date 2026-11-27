@@ -15,13 +15,19 @@ if __name__ == "__main__":
     parser.add_argument("--package-id", required=True)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--allow-unresolved", action="store_true")
+    parser.add_argument("--server-manifest", type=Path)
     args = parser.parse_args()
     private = args.private.resolve()
     directory = private / "cases" / args.package_id
     output = args.output.resolve() if args.output else directory
     arithmetic = audit(directory)
     exported = export(
-        private, args.package_id, output, case=True, allow_unresolved=args.allow_unresolved
+        private,
+        args.package_id,
+        output,
+        case=True,
+        allow_unresolved=args.allow_unresolved,
+        server_manifest=args.server_manifest,
     )
     write_new(output / "INDEPENDENT_ARITHMETIC.json", arithmetic)
     print(json.dumps({**exported, "arithmetic": arithmetic}, indent=2))

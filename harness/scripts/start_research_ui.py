@@ -101,7 +101,7 @@ def serve(
         p
         for p in root.rglob("*")
         if p.is_file()
-        and p.suffix in (".py", ".js", ".json", ".yaml", ".yml", ".toml", ".lock")
+        and p.suffix in (".py", ".js", ".cjs", ".json", ".yaml", ".yml", ".toml", ".lock")
         and not any(x in p.parts for x in ("__pycache__", "node_modules", ".venv"))
     )
     with research.db() as db:

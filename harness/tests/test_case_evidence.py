@@ -5,8 +5,10 @@ import pytest
 from test_case_factor import panel, spec
 from test_case_research import host
 
+from qfh.case_audit import audit, check_formula
 from qfh.case_evidence import comparisons
 from qfh.case_factor import inspect_factor
+from qfh.case_report import render
 from qfh.case_usage import summarize_calls
 
 
@@ -103,12 +105,13 @@ def test_actual_ledger_snapshot_can_feed_usage_without_json_reparsing(tmp_path):
     assert summary["team"]["requests"] == 1 and summary["team"]["total_tokens"] == 35
 
 
-def typed_host(tmp_path):
+def typed_host(tmp_path, **overrides):
     return host(
         tmp_path,
         protocol="structured-v3",
         reference_mode="task_bound",
         evidence_contract="typed-v1",
+        **overrides,
     )
 
 
@@ -180,6 +183,50 @@ def designed_payload(obj):
         "issue_resolutions": [],
     }
     return task, payload, receipt
+
+
+@pytest.mark.parametrize("target", ["statement", "hypothesis", "rationale", "decision"])
+def test_model_prose_cannot_override_host_formula(tmp_path, target):
+    obj = typed_host(tmp_path, formula_contract="host-v1")
+    omission = "The numerator is divided by trailing volatility."
+    if target == "statement":
+        task, body = finding(obj, omission)
+        result = obj.submit(task["child_id"], "findings", json.dumps({"findings": [body]}))
+    else:
+        task, payload, _ = designed_payload(obj)
+        if target == "decision":
+            payload["decisions"][0]["reason"] = omission
+        else:
+            payload[target]["text"] = omission
+        result = obj.submit(task["child_id"], "revise", json.dumps(payload))
+    assert result["status"] == "rejected" and "Formula description" in result["error"]
+
+
+def test_selected_inspection_owns_formula_text_and_audit_rejects_omissions(tmp_path):
+    obj = typed_host(tmp_path, formula_contract="host-v1")
+    task, payload, raw = designed_payload(obj)
+    check_formula(raw["formula"], raw["spec"])
+    assert "Divide" not in raw["formula"]["description"]
+    picked = spec(
+        direction=-1, lookback=3, normalization="realized_volatility", volatility_window=5
+    )
+    normalized = obj.inspect(task["child_id"], picked.model_dump_json())
+    payload.update(inspection_id=normalized["inspection_ref"], comparison_refs=[])
+    assert obj.submit(task["child_id"], "revise", json.dumps(payload))["status"] == "accepted"
+    report = obj.scope("root")["structured_report"]
+    receipt = report["body"]["formula"]
+    assert receipt == normalized["formula"] and receipt != raw["formula"]
+    assert receipt["description"] in render(report, "review")
+    assert "last 5 one-observation simple returns and the square root" in receipt["description"]
+    assert "return lookback (3)" in receipt["description"]
+    assert audit(obj.directory)["status"] == "pass"
+    for broken in (
+        receipt["description"].replace(" and the square root of the return lookback (3)", ""),
+        receipt["description"].replace("lookback (3)", "lookback (5)"),
+        receipt["description"].replace("by -1", "by 1"),
+    ):
+        with pytest.raises(AssertionError):
+            check_formula(dict(receipt, description=broken), picked.model_dump())
 
 
 @pytest.mark.parametrize(

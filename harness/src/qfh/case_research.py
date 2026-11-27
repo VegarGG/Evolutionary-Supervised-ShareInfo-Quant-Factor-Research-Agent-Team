@@ -26,8 +26,17 @@ from qfh.case_evidence import (
     comparisons,
     definition_issues,
     finding_issues,
+    formula_prose_issues,
+    proposal_texts,
 )
-from qfh.case_factor import FactorSpec, definition, inspect_factor, panel_quality, score_changed
+from qfh.case_factor import (
+    FactorSpec,
+    definition,
+    formula_receipt,
+    inspect_factor,
+    panel_quality,
+    score_changed,
+)
 from qfh.case_report import (
     LIMITS,
     StructuredReview,
@@ -42,7 +51,7 @@ from qfh.case_report import (
     render,
     universe_unit_issue,
 )
-from qfh.coding_plan import CodingPolicy
+from qfh.coding_plan import CodingModel, CodingPolicy
 from qfh.module_experiment import output_schema
 from qfh.research import Research
 from qfh.shared_state import Board, Citation, Decision, Episode, Finding, Record, atomic_new, digest
@@ -101,7 +110,7 @@ class CasePolicy(Record):
     authority: str
     question: str
     route_id: str
-    model: Literal["glm-5.3-flash", "glm-5.3"] = "glm-5.3-flash"
+    model: CodingModel = "glm-5.3-flash"
     episode: CaseEpisode
     max_tasks: int = Field(ge=3, le=6)
     supervisor_requests: int = Field(ge=1, le=12)
@@ -112,6 +121,7 @@ class CasePolicy(Record):
     protocol: Literal["legacy", "bounded-v2", "structured-v3"] = "legacy"
     reference_mode: Literal["hashes", "task_bound"] = "hashes"
     evidence_contract: Literal["legacy", "typed-v1"] = "legacy"
+    formula_contract: Literal["legacy", "host-v1"] = "legacy"
     max_tool_bytes: int = Field(default=24000, ge=12000, le=24000)
     page_chars: int = Field(default=2500, ge=100, le=2500)
     worker_prompt_bytes: int = Field(default=65536, ge=24000, le=65536)
@@ -122,6 +132,8 @@ class CasePolicy(Record):
             raise ValueError("task-bound references require structured-v3")
         if self.evidence_contract == "typed-v1" and self.reference_mode != "task_bound":
             raise ValueError("typed evidence requires immutable task-bound references")
+        if self.formula_contract == "host-v1" and self.evidence_contract != "typed-v1":
+            raise ValueError("host formula receipts require typed evidence")
         return self
 
 
@@ -200,6 +212,16 @@ class CaseBoard(Board):
             package.exists() and json.loads(package.read_bytes()).get("protocol") == "structured-v3"
         )
 
+    @property
+    def host_formula(self):
+        path = self.directory.parent / "package.json"
+        return path.exists() and json.loads(path.read_bytes()).get("formula_contract") == "host-v1"
+
+    def formula_issues(self, proposal):
+        if self.host_formula:
+            return formula_prose_issues(proposal_texts(proposal))
+        return definition_issues(proposal)
+
     def report(self, head, events):
         binding = head["body"]["structured_submission"]
         inspection = next(
@@ -207,6 +229,11 @@ class CaseBoard(Board):
         )
         report = make_report(self.episode, head, self.calculation(self.spec_of(head)), inspection)
         if "comparison_refs" in binding:
+            if self.host_formula:
+                receipt = inspection["body"]["formula"]
+                if receipt != formula_receipt(self.spec_of(head)):
+                    raise ValueError("formula differs from chosen executable specification")
+                report["body"]["formula"] = receipt
             report["body"]["comparisons"] = bound_comparisons(
                 binding["comparison_refs"], events, head["actor"], binding["parent_id"]
             )
@@ -297,7 +324,7 @@ class CaseBoard(Board):
                     issues = argument_issues(proposal, report["body"]["facts"])
                     if isinstance(proposal, EvidenceRevision):
                         issues.extend(comparison_issues(proposal))
-                        issues.extend(definition_issues(proposal))
+                        issues.extend(self.formula_issues(proposal))
                     if issues:
                         raise ValueError("structured report issues: " + json.dumps(issues))
             if self.bounded and review.verdict == "reviewed_with_limits":
@@ -396,7 +423,7 @@ class CaseBoard(Board):
                 if isinstance(structured, EvidenceRevision):
                     bound_comparisons(structured.comparison_refs, events, actor, head["id"])
                     issues.extend(comparison_issues(structured))
-                    issues.extend(definition_issues(structured))
+                    issues.extend(self.formula_issues(structured))
                 if issues:
                     raise ValueError("structured proposal issues: " + json.dumps(issues))
             parent_calc = self.calculation(self.spec_of(head))
@@ -851,6 +878,14 @@ class CaseResearch(AdaptiveResearch):
                 "motivation and uncertainty, not measured increases/decreases. Finalization "
                 "concludes the supervisor turn natively with settled team usage; no model summary."
             )
+        if self.policy.formula_contract == "host-v1":
+            value["reporting_contract"] += (
+                " The host supplies the exact formula and its ordinary-language description "
+                "from the chosen inspection. Reference the spec and discuss research motivation, "
+                "limitations or expected behavior in findings, hypothesis, rationale, decisions "
+                "and issue resolutions. Leave score equations and denominator explanations to "
+                "the host. Review the receipt against the chosen inspection."
+            )
         value["read_instruction"] = (
             "Inline values are complete. Read every needed non-inline resource with case_read; "
             "concatenate all its pages. Event IDs and source hashes pin immutable content. "
@@ -1020,6 +1055,8 @@ class CaseResearch(AdaptiveResearch):
                         self.board.calculation(self.board.spec_of(head)), calc
                     ),
                 }
+            if self.policy.formula_contract == "host-v1":
+                extra["formula"] = formula_receipt(spec)
             event = self.board._append(
                 events,
                 member["actor"],
@@ -1186,6 +1223,8 @@ class CaseResearch(AdaptiveResearch):
                     if self.board.structured:
                         issues = prose_checks({"statement": f.statement}, {})["issues"]
                         if self.policy.evidence_contract == "typed-v1":
+                            if self.policy.formula_contract == "host-v1":
+                                issues.extend(formula_prose_issues([("statement", f.statement)]))
                             head = self.board.snapshot(member["actor"])["head"]
                             issues += finding_issues(
                                 f,
