@@ -16,12 +16,15 @@ harness-test:
 harness-evo *args:
     PYTHONPATH=harness/src uv run --project harness --locked python -m qfh_evo.runner {{args}}
 
+harness-evo-eval *args:
+    PYTHONPATH=harness/src uv run --project harness --locked python -m qfh_evo.evaluator {{args}}
+
 harness-ui:
     PYTHONPATH=harness/src uv run --project harness --locked python harness/scripts/start_ui.py --install-plugin
 
 # Explicit operator launch; every model request still waits for an authorized window.
 harness-research-ui *args:
-    PYTHONPATH=harness/src uv run --project harness --locked python harness/scripts/start_research_ui.py {{args}}
+    PYTHONPATH=harness/src uv run --project harness --locked python -m qfh_evo.ui {{args}}
 
 harness-data-plan *args:
     PYTHONPATH=harness/src uv run --project harness --locked python harness/scripts/data_pilot.py {{args}}

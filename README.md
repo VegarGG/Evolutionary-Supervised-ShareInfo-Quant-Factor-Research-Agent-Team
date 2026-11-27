@@ -217,15 +217,14 @@ port 3080. Use its authenticated bootstrap link printed locally. In Settings →
 Research data, select BaoStock, iFind or RQData. Saving a credential sends no
 provider request. This setup profile has model providers disabled; guarded live
 experiments use the separate SDK runner, as described in [harness/README.md](harness/README.md).
-The active unseen-case package uses **`glm-5.3` with maximum reasoning effort**,
-with its Coding Plan Pro key in native Models. Earlier diagnostic packages retain
-their recorded Flash settings. The guarded profile is `just harness-research-ui --private
-.qfh-private --install-plugin`; the adaptive diagnostic additionally requires
-`--adaptive-package /operator/prepared-package.json`. Its one-session allowance is
-separate from the exhausted fixed pilot, while every request uses the same original
-campaign ledger. Package preparation alone sends no provider request. Follow the
+The active interactive research UI entry point (`qfh_evo.ui`, W0 research zone
+only) launches via `just harness-research-ui --private .qfh-private --dataset csi300_s1 --install-plugin`,
+and the decoupled out-of-process evaluator runs via `just harness-evo-eval`
+(`python -m qfh_evo.evaluator`). Earlier diagnostic case/adaptive `start_research_ui.py`
+packages are archived under `harness/archive/scripts/`, retaining their recorded
+ledger reservations and caps in [harness/README.md](harness/README.md) and the
 [adaptive review record](docs/harness/FINAL_OUTPUT_REVIEW_2026-11-13.md); the
-setup-only command remains available.
+setup-only credential command (`just harness-ui`) remains available.
 
 `just harness-data-plan` prints the tiny initial data test without contacting a
 provider. Execution requires the explicit `--execute` argument. The current pilot

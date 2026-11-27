@@ -289,7 +289,9 @@ def write_dsh_evo_patch(
             },
             {
                 "id": "agent-team",
-                "config": {"maxTasks": 32},
+                "config": {"defaultEnabled": True, "maxTasks": 32}
+                if include_web_overrides
+                else {"maxTasks": 32},
             },
             {
                 "id": "system-prompt",

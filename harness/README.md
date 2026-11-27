@@ -1,4 +1,19 @@
-# Quant Factor Harness prototype
+# Quant Factor Harness (`qfh_evo` + DSH 0.2.2rc2)
+
+## Stage A Evolutionary Commands
+
+Run Stage A commands from the repository root (`uv sync --project harness --locked` installs `qfr-core`, `qfr-eval`, and DSH):
+
+- **Research runner (`W0` only)**: `just harness-evo --dataset csi300_s1 --campaign-id my-run --generations 3` (`python -m qfh_evo.runner`)
+- **Independent Evaluator (`W1/W2/W3`, separate OS process)**: `just harness-evo-eval --dataset csi300_s1 --campaign-id my-run --daemon` (`python -m qfh_evo.evaluator`)
+- **Paired operator launcher**: `PYTHONPATH=harness/src .qfh-private/venv/bin/python harness/scripts/run_evo_with_eval_daemon.py --dataset csi300_s1 --campaign-id my-run --generations 3`
+- **Interactive Stage A Research UI (`W0` only)**: `just harness-research-ui --private .qfh-private --dataset csi300_s1 --install-plugin` (`python -m qfh_evo.ui`)
+
+Historical prototype logs below reference archived scripts (`start_research_ui.py`, etc.) preserved under `harness/archive/scripts/`.
+
+---
+
+## Historical Prototype Notes
 
 DSH owns the native chat, Models editor, Agent Teams and child sessions. QRH adds
 bounded evidence, shared accounting and deterministic calculations without forking
