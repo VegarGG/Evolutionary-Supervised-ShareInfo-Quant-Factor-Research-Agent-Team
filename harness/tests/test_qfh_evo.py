@@ -659,3 +659,108 @@ def test_bounded_workbench_atomic_concurrent_generation_quota(
     assert bwb.quota_status("w1", 1)["generation_used"] == 1
     # Worker 1 runs evaluate_factor 3 times (full W0 + early + late); worker 2 runs 0.
     assert eval_calls["n"] == 3
+
+
+def test_evaluator_recovers_unreleased_feedback_after_interruption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built, epoch, full_proto, pub_card, _full_data, _full_source = _make_fixture_world(tmp_path)
+    ipc = tmp_path / "ipc"
+    bwb = BoundedWorkbench(
+        built.snapshots["research"].path, pub_card, tmp_path / "research/w0.sqlite3"
+    )
+    archive = ShareInfoArchive(
+        tmp_path / "research/archive.sqlite3", ipc / "outbox", ipc / "feedback"
+    )
+    state = ResearchDaemonState(
+        workbench=bwb,
+        archive=archive,
+        protocol_id=pub_card["protocol"]["protocol_id"],
+        dataset_label="test_etf",
+    )
+    wid = state.handle("begin_subagent", "orch-1", {"role": "factor_worker"})["child_id"]
+    ev_w0 = state.handle(
+        "evaluate_w0_bounded",
+        wid,
+        {"expression": "Rank(EMA(Pct($close, 5), 5))", "expected_sign": 1, "horizon_days": 5},
+    )
+    assert ev_w0["ok"] is True
+    sub_res = state.handle(
+        "submit_candidate",
+        wid,
+        {
+            "expression": "Rank(EMA(Pct($close, 5), 5))",
+            "expected_sign": 1,
+            "horizon_days": 5,
+            "economic_family": "momentum_trend",
+            "variation_op": "explore",
+            "parent_ids": [],
+            "hypothesis": "Smoothed 5-day sector momentum captures persistent drift.",
+            "mechanism": "Slow sector rotation sustains return autocorrelation.",
+            "falsification": "Sudden macro reversals erase medium-term drift.",
+        },
+    )
+    cid = sub_res["candidate_id"]
+    critic_id = state.handle("begin_subagent", "orch-1", {"role": "critic"})["child_id"]
+    state.handle(
+        "submit_critic_review",
+        critic_id,
+        {
+            "candidate_id": cid,
+            "verdict": "approve",
+            "economic_plausibility": "strong",
+            "parsimony_assessment": "parsimonious",
+            "critique_summary": "Parsimonious sector trend signal with clean horizon.",
+        },
+    )
+    state.handle("publish_generation_survivors", "orch-1", {"candidate_ids": [cid]})
+
+    owner_dir = tmp_path / "owner_private"
+    ev1 = IndependentEvaluator(
+        full_snapshot_path=built.snapshots["full"].path,
+        protocol=full_proto,
+        epoch=epoch,
+        outbox_dir=ipc / "outbox",
+        feedback_dir=ipc / "feedback",
+        owner_private_dir=owner_dir,
+    )
+
+    real_atomic_write = IndependentEvaluator._atomic_write_bytes
+
+    def flaky_atomic_write(path: Path, data: bytes) -> None:
+        if path.parent == ipc / "feedback":
+            raise RuntimeError("simulated crash before feedback publish")
+        real_atomic_write(path, data)
+
+    monkeypatch.setattr(
+        IndependentEvaluator, "_atomic_write_bytes", staticmethod(flaky_atomic_write)
+    )
+    with pytest.raises(RuntimeError, match="simulated crash before feedback publish"):
+        ev1.poll_once()
+
+    assert (owner_dir / "owner_evidence" / f"{cid}.json").is_file()
+    assert not (ipc / "feedback" / f"{cid}.json").exists()
+
+    # Restarted evaluator recovers the committed released payload without re-evaluating or failing.
+    monkeypatch.setattr(
+        IndependentEvaluator, "_atomic_write_bytes", staticmethod(real_atomic_write)
+    )
+    ev2 = IndependentEvaluator(
+        full_snapshot_path=built.snapshots["full"].path,
+        protocol=full_proto,
+        epoch=epoch,
+        outbox_dir=ipc / "outbox",
+        feedback_dir=ipc / "feedback",
+        owner_private_dir=owner_dir,
+    )
+    recovered = ev2.poll_once()
+    assert len(recovered) == 1
+    assert recovered[0]["candidate_id"] == cid
+    assert (ipc / "feedback" / f"{cid}.json").is_file()
+    assert (
+        json.loads((ipc / "feedback" / f"{cid}.json").read_text(encoding="utf-8")) == recovered[0]
+    )
+
+    # Subsequent poll is idempotent and archive sync ingests the recovered feedback.
+    assert ev2.poll_once() == []
+    assert [row["candidate_id"] for row in archive.sync_released_feedback()] == [cid]

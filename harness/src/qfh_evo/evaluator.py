@@ -140,6 +140,20 @@ class IndependentEvaluator:
         self.ledger_path = self.owner_private_dir / "official_trial_ledger.sqlite3"
         self._init_ledger()
 
+    @staticmethod
+    def _atomic_write_bytes(path: Path, data: bytes) -> None:
+        import os
+        import uuid
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            tmp_path.write_bytes(data)
+            os.replace(tmp_path, path)
+        finally:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+
     def _init_ledger(self) -> None:
         with self._db() as db:
             db.execute(
@@ -155,12 +169,14 @@ class IndependentEvaluator:
                 "tier TEXT NOT NULL, "
                 "reason_codes_json TEXT NOT NULL, "
                 "diagnostic_flags_json TEXT NOT NULL, "
-                "owner_evidence_sha256 TEXT NOT NULL)"
+                "owner_evidence_sha256 TEXT NOT NULL, "
+                "released_report_json TEXT NOT NULL DEFAULT '')"
             )
             for col, ddl in (
                 ("protocol_id", "TEXT NOT NULL DEFAULT ''"),
                 ("protocol_version", "TEXT NOT NULL DEFAULT ''"),
                 ("evaluator_code_version", "TEXT NOT NULL DEFAULT ''"),
+                ("released_report_json", "TEXT NOT NULL DEFAULT ''"),
             ):
                 try:
                     db.execute(f"ALTER TABLE trial_ledger ADD COLUMN {col} {ddl}")
@@ -210,24 +226,29 @@ class IndependentEvaluator:
 
     def poll_once(self) -> list[dict[str, Any]]:
         """Pull all unevaluated manifests from Outbox, evaluate W1/W2/W3, release enum feedback."""
-        import hashlib
-
         processed: list[dict[str, Any]] = []
         with self._db() as db:
-            seen = {
-                r["candidate_id"]
-                for r in db.execute("SELECT candidate_id FROM trial_ledger").fetchall()
+            seen_rows = {
+                r["candidate_id"]: r["released_report_json"]
+                for r in db.execute(
+                    "SELECT candidate_id, released_report_json FROM trial_ledger ORDER BY seq ASC"
+                ).fetchall()
             }
+
+        for cid, released_raw in seen_rows.items():
+            feedback_file = self.feedback_dir / f"{cid}.json"
+            if not feedback_file.is_file() and released_raw:
+                self._atomic_write_bytes(feedback_file, (released_raw + "\n").encode("utf-8"))
+                processed.append(json.loads(released_raw))
 
         for manifest_file in sorted(self.outbox_dir.glob("cand_*.json")):
             manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
             cid = manifest["candidate_id"]
-            if cid in seen:
+            if cid in seen_rows:
                 continue
-            released = self._evaluate_one(manifest, trial_number=len(seen) + 1)
-            seen.add(cid)
+            released = self._evaluate_one(manifest, trial_number=len(seen_rows) + 1)
+            seen_rows[cid] = canonical_json(released)
             processed.append(released)
-            _ = hashlib  # ensure module bound
         return processed
 
     def _evaluate_one(self, manifest: dict[str, Any], trial_number: int) -> dict[str, Any]:
@@ -370,31 +391,9 @@ class IndependentEvaluator:
         owner_bytes = (canonical_json(owner_doc) + "\n").encode("utf-8")
         owner_sha = hashlib.sha256(owner_bytes).hexdigest()
         owner_file = self.owner_private_dir / "owner_evidence" / f"{cid}.json"
-        owner_file.write_bytes(owner_bytes)
+        self._atomic_write_bytes(owner_file, owner_bytes)
 
-        # 2. Record in append-only Official Trial Ledger (including failures!)
-        with self._db() as db:
-            db.execute(
-                "INSERT INTO trial_ledger (evaluated_at, candidate_id, ast_hash, "
-                "canonical_expression, protocol_id, protocol_version, evaluator_code_version, "
-                "tier, reason_codes_json, diagnostic_flags_json, "
-                "owner_evidence_sha256) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    now,
-                    cid,
-                    manifest["ast_hash"],
-                    expr,
-                    self.protocol["protocol_id"],
-                    self.protocol_version,
-                    self.evaluator_code_version,
-                    tier,
-                    json.dumps(reasons),
-                    json.dumps(flags),
-                    owner_sha,
-                ),
-            )
-
-        # 3. Release ONLY Enum Verdict & DiagnosticFlags to Feedback Store (ZERO W3 numbers!)
+        # 2. Build Enum Verdict & DiagnosticFlags payload before committing ledger
         released = {
             "schema": "qfh_evo.released_report.v1",
             "visibility": "research_released_enums_only",
@@ -409,7 +408,32 @@ class IndependentEvaluator:
             "reason_codes": reasons,
             "diagnostic_flags": flags,
         }
-        (self.feedback_dir / f"{cid}.json").write_text(
-            canonical_json(released) + "\n", encoding="utf-8"
-        )
+        released_json = canonical_json(released)
+
+        # 3. Record in append-only Official Trial Ledger (including failures & released payload!)
+        with self._db() as db:
+            db.execute(
+                "INSERT INTO trial_ledger (evaluated_at, candidate_id, ast_hash, "
+                "canonical_expression, protocol_id, protocol_version, evaluator_code_version, "
+                "tier, reason_codes_json, diagnostic_flags_json, "
+                "owner_evidence_sha256, released_report_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    now,
+                    cid,
+                    manifest["ast_hash"],
+                    expr,
+                    self.protocol["protocol_id"],
+                    self.protocol_version,
+                    self.evaluator_code_version,
+                    tier,
+                    json.dumps(reasons),
+                    json.dumps(flags),
+                    owner_sha,
+                    released_json,
+                ),
+            )
+
+        # 4. Release ONLY Enum Verdict & DiagnosticFlags to Feedback Store atomically
+        feedback_file = self.feedback_dir / f"{cid}.json"
+        self._atomic_write_bytes(feedback_file, (released_json + "\n").encode("utf-8"))
         return released
