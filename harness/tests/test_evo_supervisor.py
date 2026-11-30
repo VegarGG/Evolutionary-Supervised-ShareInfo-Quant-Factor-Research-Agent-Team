@@ -533,17 +533,17 @@ def test_launcher_preflight_refusal_starts_nothing(
         assert module.main([*argv, "--generations", generations]) == 2
         assert "--generations must be between 1 and" in json.loads(capsys.readouterr().err)["error"]
     assert module.main([*argv, "--sublimit-cny", "-1"]) == 2
-    assert "can only tighten" in json.loads(capsys.readouterr().err)["error"]
+    assert "--sublimit-cny must be positive" in json.loads(capsys.readouterr().err)["error"]
     assert not private.exists()
 
     def refuse(**_: Any) -> None:
-        raise BudgetRefused("STAGE_A_AUTHORITY_REQUIRED")
+        raise BudgetRefused("provider admission paused")
 
     monkeypatch.setattr(module, "preflight_campaign", refuse)
     assert module.main(argv) == 2
     assert json.loads(capsys.readouterr().err) == {
         "status": "refused",
-        "error": "STAGE_A_AUTHORITY_REQUIRED",
+        "error": "provider admission paused",
     }
 
 

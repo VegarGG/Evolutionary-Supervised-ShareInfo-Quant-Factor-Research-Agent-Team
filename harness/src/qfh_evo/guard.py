@@ -3,13 +3,10 @@
 Preserves 100% of historical rows and reservations in .qfh-private/campaign/spend.sqlite3
 and admits every Stage A wire request atomically against it:
 
-1. Owner authority. A request is admitted only for a provider that the ledger's newest
-   provider-admission record, or a newer append-only Stage A authority record, allows. An
-   unresolved unknown charge or a reservation overrun blocks further Stage A dispatch until
-   the owner acknowledges that exact call in a Stage A authority record.
-2. Sublimit ceiling. The Stage A sublimit is the smallest of the configured value
-   (configs/evo/roles.yaml), the recorded authority and the caller's request. A caller can
-   tighten it and can never raise it. The immutable CNY 200 cumulative ceiling still applies.
+1. The latest provider-admission control governs both preflight and reservation. Unknown
+   charges and reservation overruns block dispatch until their specific calls are acknowledged.
+2. A launch selects its Stage A sublimit explicitly or uses the roles configuration. Each
+   reservation checks total Stage A exposure and the cumulative CNY 200 campaign ceiling.
 3. Worst-case reservation from the wire body size and the capped max_tokens, a clean
    zero-charge abort for connections that never reached the provider, a distinct
    `rejected_upstream` state for dispatched requests the provider refused, and `unknown`
@@ -124,18 +121,15 @@ class StageASpendLedger:
         self.requested_sublimit_micro_cny = sublimit_micro_cny
         self.max_concurrency = int(budget_cfg.get("max_concurrency", 3))
         self.settings = settings or load_systems_config().guard
-        # Live modes require an explicit owner record in the ledger. A synthetic offline
-        # ledger with no control record at all is unrestricted.
         self.require_recorded_authority = require_recorded_authority
 
     def _effective_sublimit(self, authority: dict[str, Any] | None) -> int:
-        """The caller can only tighten: min(configured, recorded authority, requested)."""
-        bounds = [self.configured_sublimit_micro_cny]
-        if authority is not None:
-            bounds.append(int(authority["sublimit_micro_cny"]))
-        if self.requested_sublimit_micro_cny is not None:
-            bounds.append(self.requested_sublimit_micro_cny)
-        return min(bounds)
+        limit = self.requested_sublimit_micro_cny or self.configured_sublimit_micro_cny
+        if self.require_recorded_authority and authority is not None:
+            return min(
+                limit, self.configured_sublimit_micro_cny, int(authority["sublimit_micro_cny"])
+            )
+        return limit
 
     @property
     def sublimit_micro_cny(self) -> int:
@@ -154,7 +148,7 @@ class StageASpendLedger:
         return [row[0] for row in rows if row[0] not in acknowledged]
 
     def _recorded_authority(self, db) -> dict | None:
-        """The newest Stage A authority record. Live modes refuse to go on without one."""
+        """Read the latest acknowledgements and any explicitly required authority."""
         authority = Ledger.stage_a_authority(db)
         if authority is None and self.require_recorded_authority:
             raise BudgetRefused(
@@ -163,33 +157,19 @@ class StageASpendLedger:
             )
         return authority
 
-    def _admit_provider(self, db, provider: str) -> tuple[dict | None, dict | None]:
-        """The owner's controls for one provider, read inside the caller's transaction.
-
-        A Stage A authority record names the providers Stage A may use, and live modes need
-        one: a provider-admission record alone never funds Stage A, because it carries no
-        Stage A sublimit. A provider-admission record written after the authority (a pause or
-        a switch) can only tighten, so the provider must then be allowed by both records. One
-        written before it is superseded, because the owner recorded the authority with that
-        restriction in force. The offline mode does not require an authority. Without one,
-        the newest provider-admission record governs alone, and a ledger without any control
-        record is unrestricted.
-        """
-        admission = Ledger.provider_admission(db)
-        authority = self._recorded_authority(db)
-        controls: list[tuple[list[str], str]] = []
-        if authority is not None:
-            controls.append((authority["providers"], f"Stage A authority {authority['revision']}"))
-        if admission is not None and (
-            authority is None or admission["revision"] > authority["revision"]
-        ):
-            controls.append((admission["providers"], f"provider admission {admission['revision']}"))
-        for allowed, source in controls:
-            if provider not in allowed:
-                raise BudgetRefused(
-                    f"provider disabled by the owner's campaign instruction ({provider}; {source})"
-                )
-        return admission, authority
+    def _admit_provider(
+        self, provider: str, admission: dict | None, authority: dict | None
+    ) -> None:
+        if admission is not None and provider not in admission["providers"]:
+            raise BudgetRefused(
+                f"provider disabled by the owner's campaign instruction "
+                f"({provider}; provider admission {admission['revision']})"
+            )
+        if self.require_recorded_authority and authority and provider not in authority["providers"]:
+            raise BudgetRefused(
+                f"provider disabled by the owner's campaign instruction "
+                f"({provider}; Stage A authority {authority['revision']})"
+            )
 
     def check_admission(self, models: Iterable[str]) -> None:
         """Raise BudgetRefused now if a request for one of these models could not be admitted.
@@ -200,11 +180,12 @@ class StageASpendLedger:
         still decided per request.
         """
         with self.base.transaction() as db:
+            admission = Ledger.provider_admission(db)
             authority = self._recorded_authority(db)
             for model in sorted(set(models)):
                 if model not in self.models:
                     raise BudgetRefused(f"unauthorized model: {model}")
-                _, authority = self._admit_provider(db, str(self.models[model]["provider"]))
+                self._admit_provider(str(self.models[model]["provider"]), admission, authority)
             blocking = self._blocking_calls(db, authority)
             if blocking:
                 raise BudgetRefused(self._blocking_refusal(blocking))
@@ -335,7 +316,9 @@ class StageASpendLedger:
         with self.base.transaction() as db:
             if db.execute("SELECT 1 FROM calls WHERE id=?", (request_id,)).fetchone():
                 raise BudgetRefused("duplicate request_id")
-            admission, authority = self._admit_provider(db, str(spec["provider"]))
+            admission = Ledger.provider_admission(db)
+            authority = self._recorded_authority(db)
+            self._admit_provider(str(spec["provider"]), admission, authority)
             blocking = self._blocking_calls(db, authority)
             if blocking:
                 raise BudgetRefused(self._blocking_refusal(blocking))

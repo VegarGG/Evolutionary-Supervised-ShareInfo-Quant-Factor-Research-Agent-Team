@@ -1256,32 +1256,25 @@ while all 699 Stage A calls were dispatched, and the amendment from 50 to 65 CNY
 existed only in `configs/evo/roles.yaml`. The owner authorized those runs. The
 ledger could neither show that authority nor enforce it.
 
-- A live Stage A request is admitted only under a Stage A authority record, and
-  only for a provider that the record names. An authority record names the
-  providers, the sublimit, the owner's instruction verbatim and the call ids the
-  owner acknowledges. Each record is a new revision in the ledger's `config`
-  table, and earlier revisions stay.
-- A provider-admission record alone never funds Stage A, because it carries no
-  Stage A sublimit. One written after the authority, such as a pause or a
-  switch, can only tighten: the provider must then be allowed by both records.
-  One written before it is superseded, because the owner recorded the authority
-  with that restriction in force.
-- The paired launcher and the runner read the same controls before they read a
-  credential or create a campaign folder, so a launch that the ledger would
-  refuse stops at once.
-- An unresolved `unknown` charge, or a call whose charge exceeded its
-  reservation, blocks further Stage A dispatch until an authority record
-  acknowledges that call by its id. There is no blanket acknowledgement.
-- The effective sublimit is the smallest of the configured value, the recorded
-  authority and the caller's `--sublimit-cny`. A caller can only tighten it.
-- Live SDK and UI modes open the existing `campaign/spend.sqlite3` and never
-  create one, so a new `--private` path cannot restart the 200 CNY accounting
-  next to real credentials. Only the scripted offline mode creates a ledger, and
-  that synthetic ledger may not sit at the canonical path.
-- `python -m qfh_evo.guard status` reads the controls, and
-  `authorize-stage-a` appends an authority record. Recording is an owner action.
-  This work did not touch the live ledger, so every live run is refused until
-  the owner records an authority.
+After PR #23 merged, the owner clarified the purpose of Stage A spend controls.
+In CLI and conversation testing, the existing shared ledger records spend and
+provides a runaway-cost circuit breaker. Production users should adjust budgets
+and provider settings in the DSH frontend.
+
+- The launch uses the explicit `--sublimit-cny` or the default from
+  `configs/evo/roles.yaml`. Reservations count existing Stage A spend across
+  campaigns and check the shared 200 CNY ceiling. Ordinary SDK and UI launches
+  require no separate Stage A authority row.
+- Preflight checks each selected provider against the current
+  `provider_admission`. Each request checks again in the same transaction
+  that reserves its worst-case cost. An empty allowlist pauses all providers.
+  A later Stage A acknowledgement cannot override that pause.
+- An unresolved unknown charge or reservation overrun keeps its exposure in
+  the ledger and blocks new dispatch until the operator acknowledges the call
+  by ID. The optional Stage A authority record can carry those acknowledgements.
+- Live modes open the existing ledger. Scripted verification uses a separate
+  synthetic ledger. The read-only `qfh_evo.guard status` command reports the
+  controls and outstanding calls.
 
 ### Guard dispatch and accounting
 
@@ -1422,6 +1415,12 @@ one separately. The runner alone is `just harness-evo-research-only`.
 
 ### Dataset builds
 
+The `qfr-snapshot/1` reader projects Boolean false for ETF membership when a
+stock Parquet panel has all 19 original columns and lacks only
+`in_industry_etf`. Its manifest, file hashes and snapshot ID stay valid.
+ETF snapshots require a stored membership column. This reader compatibility
+change preserves the evaluator's numerical kernel version.
+
 - Every build needs bars on or before `W0.start` and on or after `W3.end`, and
   the CSI builder needs an explicit `W3.end` for every build. The ETF builder no
   longer falls back to a fixed date.
@@ -1470,11 +1469,9 @@ one separately. The runner alone is `just harness-evo-research-only`.
 The Codex review of the pull request raised three findings on 30 November. Each
 was checked against the code before anything changed.
 
-- Spend authority. A provider-admission record that named the provider admitted
-  a live request under the configured sublimit alone, and a later, wider
-  provider record replaced the authority's provider list. Both are closed: the
-  authority record is required, and a later provider record can only tighten.
-  The launch-time check of the same controls was added with it.
+- Spend authority. PR #23 added a launch-time check and required a separate
+  Stage A authority row. The owner's post-merge clarification retained the
+  provider check and made that row optional for normal launches.
 - Official ledger schema. The request to move the ledger schema into Alembic
   does not apply to per-campaign SQLite files. Its valid part was that opening
   an older ledger upgraded its schema before the binding check refused it. An

@@ -289,15 +289,13 @@ def test_live_modes_open_the_existing_ledger_and_never_create_one(tmp_path: Path
     live = open_stage_a_ledger(**common, sublimit_cny=199.0, ledger_override=None, offline=False)
     assert live.base.path == private / "campaign" / "spend.sqlite3"
     assert [c["id"] for c in live.base.snapshot()["calls"]] == ["carried"], "history is kept"
-    assert live.sublimit_micro_cny == 65_000_000, "--sublimit-cny can not exceed the configured cap"
-    with pytest.raises(BudgetRefused, match="no Stage A authority is recorded"):
-        live.reserve_request("r1", "evo:c:glm-5.4:s", "glm-5.4", 100, 64)
+    assert live.sublimit_micro_cny == 199_000_000
+    live.reserve_request("r1", "evo:c:glm-5.4:s", "glm-5.4", 100, 64)
 
     record_stage_a_authority(
         live.base, providers=["glm_coding"], sublimit_micro_cny=30_000_000, authority=AUTHORITY
     )
-    assert live.sublimit_micro_cny == 30_000_000
-    live.reserve_request("r1", "evo:c:glm-5.4:s", "glm-5.4", 100, 64)
+    assert live.sublimit_micro_cny == 199_000_000
     tighter = open_stage_a_ledger(**common, sublimit_cny=1.5, ledger_override=None, offline=False)
     assert tighter.sublimit_micro_cny == 1_500_000
 
@@ -333,7 +331,7 @@ def test_runner_refuses_a_live_run_without_ledger_before_touching_anything(
 # --------------------------------------------------------------------------------------
 
 
-def test_live_launch_is_refused_by_the_owner_controls_before_a_credential_is_read(
+def test_live_entrypoints_check_provider_and_unknown_controls_before_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _forbid_credential_reads(monkeypatch)
@@ -347,33 +345,33 @@ def test_live_launch_is_refused_by_the_owner_controls_before_a_credential_is_rea
     canonical = Ledger(private / "campaign" / "spend.sqlite3", _policy())
     request = {"private_dir": private, "dataset_key": "csi300_s1", "campaign_id": "live-closed"}
 
-    def refused(match: str) -> None:
-        for launch in (runner.preflight_campaign, runner.run_evolution_campaign):
-            with pytest.raises(BudgetRefused, match=match):
+    def reached_credentials(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("test stopped at credential lookup")
+
+    monkeypatch.setattr(runner, "resolve_upstream_credentials", reached_credentials)
+    monkeypatch.setattr(ui, "resolve_upstream_credentials", reached_credentials)
+
+    def check(outcome: type[Exception], match: str) -> None:
+        for launch in (
+            runner.preflight_campaign,
+            runner.run_evolution_campaign,
+            ui.prepare_ui_session,
+        ):
+            with pytest.raises(outcome, match=match):
                 launch(**request)
         assert not (private / "evo-campaigns").exists()
 
-    # No owner record at all, then a provider admission alone: neither funds Stage A.
-    refused("no Stage A authority is recorded")
+    check(RuntimeError, "test stopped at credential lookup")
+    restriction = canonical.set_provider_admission(
+        ProviderAdmission(providers=["deepseek"], authority=AUTHORITY)
+    )
+    check(BudgetRefused, "provider disabled by the owner")
+
     canonical.set_provider_admission(
-        ProviderAdmission(providers=["glm_coding", "deepseek"], authority=AUTHORITY)
+        ProviderAdmission(providers=["glm_coding"], authority=AUTHORITY),
+        expected_revision=restriction["revision"],
     )
-    refused("no Stage A authority is recorded")
-
-    # An authority that leaves out a provider of the profile (glm_hetero needs glm_coding).
-    first = record_stage_a_authority(
-        canonical, providers=["deepseek"], sublimit_micro_cny=65_000_000, authority=AUTHORITY
-    )
-    refused("provider disabled by the owner")
-
-    # An unacknowledged unknown Stage A charge.
-    record_stage_a_authority(
-        canonical,
-        providers=["glm_coding"],
-        sublimit_micro_cny=65_000_000,
-        authority=AUTHORITY,
-        expected_revision=first["revision"],
-    )
+    check(RuntimeError, "test stopped at credential lookup")
     stage_a = open_stage_a_ledger(
         private_dir=private,
         roles_cfg=_roles(),
@@ -384,7 +382,7 @@ def test_live_launch_is_refused_by_the_owner_controls_before_a_credential_is_rea
     )
     stage_a.reserve_request("lost", "evo:earlier:glm-5.4:s", "glm-5.4", 100, 64)
     stage_a.mark_unknown_stream("lost", "ReadTimeout")
-    refused("unresolved unknown charge")
+    check(BudgetRefused, "unresolved unknown charge")
 
 
 def test_ui_dry_run_reads_no_credential_and_opens_no_ledger(

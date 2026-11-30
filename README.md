@@ -57,11 +57,10 @@ accounting:
   disclosed two of those values until they were removed on 30 November. That
   window is retired from future confirmatory claims
   ([decision record](docs/decisions.md#retired-holdout-window-and-frozen-cn_etf_e1)).
-- **Live runs** are refused until the owner records a Stage A authority
-  (providers and sublimit) in the shared ledger. A provider-admission record
-  alone never admits one. A command line can only tighten that sublimit, and
-  live modes never create a ledger. No paid campaign runs without explicit
-  owner direction.
+- **Live runs** use the existing shared ledger, the configured or CLI Stage A
+  sublimit, and the cumulative 200 CNY cap. Explicit provider pauses and
+  restrictions apply at launch and on each reservation. Paid campaigns still
+  require owner direction. [Stage A spend controls](harness/README.md#stage-a-spend-controls)
 
 Earlier pre-overhaul prose-equivalence trials are archived at tag
 `archive/formula-matrix-paused-2026-11-26` (`harness/archive/`). The

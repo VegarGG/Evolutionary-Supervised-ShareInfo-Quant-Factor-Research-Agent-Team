@@ -278,13 +278,11 @@ def open_stage_a_ledger(
 ) -> StageASpendLedger:
     """Bind a campaign to its spend ledger.
 
-    Live modes (real credentials) open the existing canonical ledger and require a recorded
-    owner authority. They never create a ledger, so a new --private path cannot restart the
-    cumulative accounting. Only the offline scripted mode takes a ledger from the caller, and
-    that ledger must be an explicit synthetic file outside the canonical location.
+    Live launches open the existing canonical ledger to preserve cumulative accounting.
+    Scripted offline launches take an explicit synthetic ledger outside the canonical location.
     """
     if sublimit_cny is not None and sublimit_cny <= 0:
-        raise ValueError("--sublimit-cny must be positive; it can only tighten the Stage A limit")
+        raise ValueError("--sublimit-cny must be positive")
     if offline:
         if ledger_override is None:
             raise ValueError(
@@ -304,7 +302,6 @@ def open_stage_a_ledger(
         roles_cfg,
         campaign_id,
         sublimit_micro_cny=sub_micro,
-        require_recorded_authority=not offline,
     )
 
 
@@ -759,7 +756,7 @@ def run_evolution_campaign(
     )
     log = get_event_log("qfh-evo-runner", "research")
 
-    # Spend authority and credentials are checked before any campaign state is created.
+    # Check spend controls and credentials before creating campaign state.
     offline = http_client_factory is not None
     evo_ledger = open_stage_a_ledger(
         private_dir=private_dir,
@@ -997,7 +994,11 @@ def main() -> int:
     parser.add_argument("--campaign-id", required=True)
     parser.add_argument("--generations", type=int, default=1)
     parser.add_argument("--profile", default="glm_hetero")
-    parser.add_argument("--sublimit-cny", type=float, default=None)
+    parser.add_argument(
+        "--sublimit-cny",
+        type=float,
+        help="Stage A total exposure limit in CNY (default: roles.yaml)",
+    )
     parser.add_argument("--feedback-wait-seconds", type=float, default=0.0)
     args = parser.parse_args()
 

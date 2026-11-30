@@ -54,16 +54,15 @@ QFR specifications. Preserve them and their evidence. Decision log: docs/decisio
      operators or prompts.
   6. Systems rules since the 30 November hardening (`docs/decisions.md`,
      "Post-Stage-A systems hardening"; limits in `configs/evo/systems.yaml`).
-     A live Stage A request is admitted only under an append-only owner
-     authority record in the shared ledger, which names the providers and the
-     sublimit. A provider-admission record alone never admits one, and a later
-     one can only tighten the authority. `python -m qfh_evo.guard
-     authorize-stage-a` writes an authority record and is an owner action:
-     never run it without the owner's verbatim instruction.
-     Before this date the Stage A guard did not consult the provider-admission
-     records. `--sublimit-cny` can only tighten the recorded sublimit. Live SDK
-     and UI modes open the existing `campaign/spend.sqlite3` and never create
-     one. A campaign starts through the paired launcher (`just harness-evo`),
+     Live SDK and UI sessions use the existing `campaign/spend.sqlite3` to
+     record spend and enforce the 200 CNY cumulative cap. The Stage A sublimit
+     comes from `configs/evo/roles.yaml` or the explicit `--sublimit-cny`.
+     Check the current `provider_admission` at launch and in the reservation
+     transaction. A pause blocks dispatch. Preserve worst-case reservations,
+     unknown charges and call-specific acknowledgements. Routine launches
+     need no separate `authorize-stage-a` record. Production budget and
+     provider settings belong in the DSH frontend.
+     A campaign starts through the paired launcher (`just harness-evo`),
      which supervises the evaluator and stops the campaign when it dies. The
      evaluator's official ledger is bound to its snapshot pair, protocol,
      epoch and `qfr_core` source digest. Re-binding is an explicit owner

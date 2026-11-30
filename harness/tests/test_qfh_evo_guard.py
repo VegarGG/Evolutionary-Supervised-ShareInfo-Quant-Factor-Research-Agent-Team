@@ -844,40 +844,57 @@ def _reserve(ledger: StageASpendLedger, request_id: str, model: str = "glm-5.4")
     return ledger.reserve_request(request_id, f"evo:{ledger.campaign_id}:{model}:s", model, 100, 64)
 
 
+def test_provider_check_and_reservation_share_a_write_transaction(tmp_path: Path, monkeypatch):
+    ledger = _stage_a(tmp_path)
+    actual_admission = Ledger.provider_admission
+    statements = []
+
+    def trace_admission(db):
+        assert db.in_transaction
+        # The provider control cannot change between this read and the pending reservation.
+        with sqlite3.connect(ledger.base.path, timeout=0) as operator:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                operator.execute("BEGIN IMMEDIATE")
+        db.set_trace_callback(statements.append)
+        return actual_admission(db)
+
+    monkeypatch.setattr(Ledger, "provider_admission", staticmethod(trace_admission))
+    _reserve(ledger, "atomic")
+    insert = next(
+        (i for i, sql in enumerate(statements) if sql.startswith("INSERT INTO calls")), None
+    )
+    assert insert is not None
+    assert not {"COMMIT", "ROLLBACK"}.intersection(statements[:insert])
+
+
 def test_reserve_request_enforces_provider_admission_and_stage_a_authority(tmp_path: Path) -> None:
     roles = _roles(max_concurrency=10)
     ledger = _stage_a(tmp_path, roles)
-    live_like = StageASpendLedger(
+    strict = StageASpendLedger(
         ledger.base, roles, "guard-unit", settings=_settings(), require_recorded_authority=True
     )
 
-    # A synthetic ledger without any control record is unrestricted; a live one is closed.
     _reserve(ledger, "free")
     with pytest.raises(BudgetRefused, match="no Stage A authority is recorded"):
-        _reserve(live_like, "live-0")
+        _reserve(strict, "strict-0")
 
-    # A provider-admission record alone never funds a live Stage A request, because it names
-    # no Stage A sublimit. The synthetic ledger follows it.
     admitted = ledger.base.set_provider_admission(
         ProviderAdmission(providers=["glm_coding"], authority=AUTHORITY)
     )
-    for model in ("glm-5.4", "deepseek-flash"):
-        with pytest.raises(BudgetRefused, match="no Stage A authority is recorded"):
-            _reserve(live_like, f"live-{model}", model)
     _reserve(ledger, "glm-1")
     with pytest.raises(BudgetRefused, match="provider disabled by the owner"):
         _reserve(ledger, "ds-1", "deepseek-flash")
 
+    ledger.check_admission(["glm-5.4"])
     paused = ledger.base.set_provider_admission(
         ProviderAdmission(providers=[], authority="safely paused and gracefully quit all services"),
         expected_revision=admitted["revision"],
     )
     with pytest.raises(BudgetRefused, match="provider disabled by the owner"):
         _reserve(ledger, "paused")
-    with pytest.raises(BudgetRefused, match="no Stage A authority is recorded"):
-        _reserve(live_like, "paused-live")
+    assert "paused" not in {call["id"] for call in _calls(ledger)}
 
-    # The owner's authority, recorded with that pause in force, supersedes it.
+    # Appending an optional authority (e.g. to acknowledge a charge) cannot resume a pause.
     authority = record_stage_a_authority(
         ledger.base,
         providers=["glm_coding", "deepseek"],
@@ -885,44 +902,27 @@ def test_reserve_request_enforces_provider_admission_and_stage_a_authority(tmp_p
         authority=AUTHORITY,
     )
     assert authority["admission_revision"] == paused["revision"]
-    _reserve(live_like, "glm-2")
-    _reserve(live_like, "ds-2", "deepseek-flash")
-    detail = json.loads(next(c for c in _calls(ledger) if c["id"] == "ds-2")["detail"])
-    assert detail["stage_a_authority_revision"] == authority["revision"]
-    assert detail["provider_admission_revision"] == paused["revision"]
-    assert detail["provider"] == "deepseek"
-
-    # A later provider record can only tighten. A switch to GLM alone closes DeepSeek.
+    for mode in (ledger, strict):
+        with pytest.raises(BudgetRefused, match=f"provider admission {paused['revision']}"):
+            mode.check_admission(["glm-5.4"])
+        with pytest.raises(BudgetRefused, match=f"provider admission {paused['revision']}"):
+            _reserve(mode, "still-paused")
+    # A provider control may explicitly resume one provider.
     glm_only = ledger.base.set_provider_admission(
         ProviderAdmission(providers=["glm_coding"], authority="switch Stage A testing to GLM only"),
         expected_revision=paused["revision"],
     )
-    _reserve(live_like, "glm-3")
-    with pytest.raises(BudgetRefused, match=f"provider admission {glm_only['revision']}"):
-        _reserve(live_like, "ds-3", "deepseek-flash")
-
-    # A later pause closes everything until the owner appends a new authority record.
-    second_pause = ledger.base.set_provider_admission(
-        ProviderAdmission(providers=[], authority="second pause recorded by the owner"),
-        expected_revision=glm_only["revision"],
-    )
-    with pytest.raises(BudgetRefused, match=f"provider admission {second_pause['revision']}"):
-        _reserve(live_like, "after-second-pause")
-    record_stage_a_authority(
-        ledger.base,
-        providers=["glm_coding"],
-        sublimit_micro_cny=65_000_000,
-        authority=AUTHORITY + " (resumed)",
-        expected_revision=authority["revision"],
-    )
-    _reserve(live_like, "glm-4")
-
-    # The base path still reads provider admissions only, never the Stage A record.
-    assert Ledger.provider_admission(sqlite3.connect(ledger.base.path))["providers"] == []
-    assert ledger.base.snapshot()["stage_a_authority"]["providers"] == ["glm_coding"]
+    for mode in (ledger, strict):
+        _reserve(mode, f"glm-{mode.require_recorded_authority}")
+        with pytest.raises(BudgetRefused, match=f"provider admission {glm_only['revision']}"):
+            _reserve(mode, "ds-3", "deepseek-flash")
+    detail = json.loads(_calls(ledger)[-1]["detail"])
+    assert detail["stage_a_authority_revision"] == authority["revision"]
+    assert detail["provider_admission_revision"] == glm_only["revision"]
+    assert detail["provider"] == "glm_coding"
 
 
-def test_a_later_provider_admission_never_widens_the_stage_a_authority(tmp_path: Path) -> None:
+def test_optional_strict_authority_further_restricts_admitted_providers(tmp_path: Path) -> None:
     roles = _roles(max_concurrency=10)
     ledger = _stage_a(tmp_path, roles)
     live_like = StageASpendLedger(
@@ -938,11 +938,26 @@ def test_a_later_provider_admission_never_widens_the_stage_a_authority(tmp_path:
     )
     assert wider["revision"] > authority["revision"]
 
-    for name, candidate in (("synthetic", ledger), ("live", live_like)):
-        _reserve(candidate, f"glm-{name}")
-        with pytest.raises(BudgetRefused, match=f"Stage A authority {authority['revision']}"):
-            _reserve(candidate, f"ds-{name}", "deepseek-flash")
+    _reserve(ledger, "ds-default", "deepseek-flash")
+    _reserve(live_like, "glm-strict")
+    with pytest.raises(BudgetRefused, match=f"Stage A authority {authority['revision']}"):
+        _reserve(live_like, "ds-strict", "deepseek-flash")
     assert live_like.sublimit_micro_cny == 40_000_000, "the recorded sublimit still binds"
+    record_stage_a_authority(
+        ledger.base,
+        providers=["glm_coding"],
+        sublimit_micro_cny=100_000_000,
+        authority=AUTHORITY,
+        expected_revision=authority["revision"],
+    )
+    strict_override = StageASpendLedger(
+        ledger.base,
+        roles,
+        "strict",
+        sublimit_micro_cny=120_000_000,
+        require_recorded_authority=True,
+    )
+    assert strict_override.sublimit_micro_cny == 65_000_000
 
 
 def test_check_admission_applies_the_owner_controls_without_reserving(tmp_path: Path) -> None:
@@ -1088,14 +1103,14 @@ def test_unknown_charge_blocks_stage_a_until_that_exact_call_is_acknowledged(
         )
 
 
-def test_sublimit_can_only_be_tightened_never_raised(tmp_path: Path) -> None:
+def test_explicit_or_configured_sublimit_governs_all_stage_a_reservations(tmp_path: Path) -> None:
     roles = _roles()
     base = make_synthetic_ledger(tmp_path / "synthetic-spend.sqlite3", _policy())
     configured = 65_000_000
 
     assert StageASpendLedger(base, roles, "c").sublimit_micro_cny == configured
-    raised = StageASpendLedger(base, roles, "c", sublimit_micro_cny=199_000_000)
-    assert raised.sublimit_micro_cny == configured, "a caller can not exceed the configured value"
+    raised = StageASpendLedger(base, roles, "c", sublimit_micro_cny=201_000_000)
+    assert raised.sublimit_micro_cny == 201_000_000
     tightened = StageASpendLedger(base, roles, "c", sublimit_micro_cny=5_000_000)
     assert tightened.sublimit_micro_cny == 5_000_000
     with pytest.raises(ValueError, match="positive"):
@@ -1104,13 +1119,16 @@ def test_sublimit_can_only_be_tightened_never_raised(tmp_path: Path) -> None:
     record_stage_a_authority(
         base, providers=["glm_coding"], sublimit_micro_cny=2_000_000, authority=AUTHORITY
     )
-    assert raised.sublimit_micro_cny == 2_000_000, "the recorded authority bounds every caller"
-    assert tightened.sublimit_micro_cny == 2_000_000
+    assert raised.sublimit_micro_cny == 201_000_000
+    assert tightened.sublimit_micro_cny == 5_000_000
+    assert StageASpendLedger(base, roles, "c").sublimit_micro_cny == configured
+    strict = StageASpendLedger(base, roles, "c", require_recorded_authority=True)
+    assert strict.sublimit_micro_cny == 2_000_000
     summary = raised.stage_a_spend_summary()
-    assert summary["stage_a_sublimit_cny"] == 2.0
+    assert summary["stage_a_sublimit_cny"] == 201.0
     assert summary["stage_a_sublimit_configured_cny"] == 65.0
     assert summary["stage_a_sublimit_recorded_cny"] == 2.0
-    assert summary["stage_a_sublimit_requested_cny"] == 199.0
+    assert summary["stage_a_sublimit_requested_cny"] == 201.0
 
     # 2 CNY admits three ~0.54 CNY reservations and refuses the fourth.
     for index in range(3):
@@ -1120,8 +1138,16 @@ def test_sublimit_can_only_be_tightened_never_raised(tmp_path: Path) -> None:
             "glm-5.4",
             parse_sse_chat_usage([{"usage": {"prompt_tokens": 4096, "completion_tokens": 32768}}]),
         )
+    next_campaign = StageASpendLedger(base, roles, "next", sublimit_micro_cny=2_000_000)
     with pytest.raises(BudgetRefused, match="2 CNY sublimit"):
-        raised.reserve_request("r3", "evo:c:glm-5.4:s", "glm-5.4", 100, 32768)
+        next_campaign.reserve_request("r3", "evo:next:glm-5.4:s", "glm-5.4", 100, 32768)
+    raised.reserve_request("r3", "evo:c:glm-5.4:s", "glm-5.4", 100, 32768)
+
+    # The cumulative policy still includes earlier, non-Stage-A spend and the carry.
+    remaining = base.snapshot()["remaining_unreserved_micro_cny"]
+    base._reserve("historical", "old-step", datetime.now(UTC), remaining, provider="glm_coding")
+    with pytest.raises(BudgetRefused, match="200 CNY cumulative"):
+        raised.reserve_request("r4", "evo:c:glm-5.4:s", "glm-5.4", 100, 32768)
 
 
 def test_reservation_is_a_worst_case_bound_on_the_wire_body(tmp_path: Path) -> None:
@@ -1377,7 +1403,9 @@ def test_operator_cli_reads_status_and_appends_authority(
     assert "Stage A authority changed" in json.loads(capsys.readouterr().err)["error"]
     assert guard_module.main([*changed, "--expected-revision", str(recorded["revision"])]) == 0
     assert json.loads(capsys.readouterr().out)["sublimit_micro_cny"] == 30_000_000
-    assert ledger.sublimit_micro_cny == 30_000_000
+    assert ledger.sublimit_micro_cny == 65_000_000
+    strict = StageASpendLedger(ledger.base, _roles(), "cli", require_recorded_authority=True)
+    assert strict.sublimit_micro_cny == 30_000_000
 
 
 def test_operator_cli_never_creates_a_ledger(

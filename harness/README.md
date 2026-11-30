@@ -9,7 +9,7 @@ Run Stage A commands from the repository root (`uv sync --project harness --lock
 - **Independent evaluator** runs development and eligible confirmation evaluations in a separate process. Use `just harness-evo-eval --dataset csi300_s1 --campaign-id my-run --daemon`. An explicit `--owner-unlock` record binds the separate holdout operation to a confirmed candidate and its evidence digest. `--accept-binding "<reason>"` is the owner action that binds the official ledger to changed metric code, or binds a ledger written before ledger bindings existed.
 - **Interactive Stage A Research UI (`W0` only)**: `just harness-research-ui --private .qfh-private --dataset csi300_s1 --install-plugin` (`python -m qfh_evo.ui`). It uses the same guard configuration as the campaign runner. `--dry-run` reads no credential and opens no ledger.
 - **Offline smoke**: `just harness-evo-smoke` (real DSH binary, scripted models, synthetic data, no spend).
-- **Stage A spend controls**: `just harness-evo-spend status --ledger .qfh-private/campaign/spend.sqlite3` is read-only. `just harness-evo-spend authorize-stage-a` is the owner action described below.
+- Inspect spend and unresolved calls with `just harness-evo-spend status --ledger .qfh-private/campaign/spend.sqlite3` (read-only).
 
 The evaluator reads promoted factors from `promoted_library/<dataset>.json` under the
 private root or from `--promoted-library`. The JSON contains `protocol_id`,
@@ -32,26 +32,25 @@ planted-signal checks. The native offline smoke builds its own disposable panel.
 The [systems hardening record](../docs/decisions.md#2026-11-30--post-stage-a-systems-hardening)
 gives the reasons. The limits are in `configs/evo/systems.yaml`.
 
-**Spend authority.** A live request is admitted only under a Stage A authority record in the
-shared ledger. A provider-admission record alone never admits one, and a later one can only
-tighten the authority. `.qfh-private/campaign/spend.sqlite3` holds no authority record, and
-one Stage A call has an unknown charge. So a live campaign is refused at launch, and the web
-UI's guard refuses every model request, until the owner records a Stage A authority that
-names the providers and acknowledges that call:
+#### Stage A spend controls
 
-```sh
-just harness-evo-spend status --ledger .qfh-private/campaign/spend.sqlite3
-just harness-evo-spend authorize-stage-a --ledger .qfh-private/campaign/spend.sqlite3 \
-  --providers glm_coding,deepseek --sublimit-cny 65 \
-  --authority "<the owner's instruction, verbatim>" \
-  --acknowledge-call <id listed under stage_a_blocking_call_ids>
-```
+For CLI and conversation testing, the existing shared ledger records calls and
+limits spend. `--sublimit-cny` selects the Stage A ceiling for a launch and
+defaults to `stage_a_budget.stage_a_sublimit_cny` in `configs/evo/roles.yaml`.
+Stage A usage accumulates across campaign IDs. All launches also share the
+200 CNY cumulative cap. Set the sublimit above existing Stage A exposure to
+leave room for the next worst-case reservation.
 
-The record is appended and nothing in the ledger is updated or reset. Only the owner decides
-to write one. `--sublimit-cny` on a launch can only tighten the recorded sublimit. Live modes
-open the existing ledger and never create one, so a wrong `--private` path stops the launch.
-A later unknown charge, or a charge above its reservation, blocks dispatch again until a new
-authority record acknowledges that call.
+The current `provider_admission` applies at preflight and again inside each
+reservation transaction. An empty provider list pauses dispatch. With no
+provider restriction, a normal launch can use the providers in its profile
+without a separate `authorize-stage-a` record. Each unknown charge or
+reservation overrun blocks further dispatch until the operator acknowledges
+that specific call. The optional `authorize-stage-a --acknowledge-call` path
+records that acknowledgement. Production user-editable budgets and provider
+settings belong in the DSH frontend.
+
+#### Other operating rules
 
 **Evaluator.** One evaluator at a time holds `eval_owner_private/evaluator.lock`. An outbox
 entry that fails the manifest contract is recorded, answered with `invalid_manifest` and

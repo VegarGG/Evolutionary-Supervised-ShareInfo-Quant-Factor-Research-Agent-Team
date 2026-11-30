@@ -2,7 +2,7 @@
 
 This is the paired operator target (`just harness-evo-paired`). Order of work:
 
-1. Preflight. Spend authority, credentials and the dataset are checked before any process
+1. Preflight. Spend controls, credentials and the dataset are checked before any process
    starts, so a refused launch leaves no campaign folder behind.
 2. The evaluator daemon starts and must report ready: it holds the owner-private lock and its
    official ledger is bound to this snapshot pair, protocol, epoch and metric code.
@@ -66,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
         "--sublimit-cny",
         type=float,
         default=None,
-        help="tighten the Stage A sublimit for this launch; it can never raise it",
+        help="Stage A total exposure limit in CNY (default: roles.yaml)",
     )
     parser.add_argument(
         "--poll-interval-seconds",
@@ -94,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         preflight_campaign(**request)
     except _REFUSALS as exc:
-        # A missing ledger, authority, credential or dataset stops the launch here.
+        # Check the ledger, credentials and dataset before spawning the evaluator.
         print(json.dumps({"status": "refused", "error": str(exc)}), file=sys.stderr)
         return 2
 

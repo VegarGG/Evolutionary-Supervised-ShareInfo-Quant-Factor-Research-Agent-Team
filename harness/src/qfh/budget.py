@@ -62,13 +62,11 @@ class ProviderAdmission(BaseModel):
 
 
 class StageAAuthority(BaseModel):
-    """Owner authority for Stage A dispatch, appended to the ledger's config table.
+    """Optional Stage A control, appended to the ledger's config table.
 
-    The newest record is the complete current statement: the providers Stage A may use,
-    the Stage A sublimit, and the exact call ids whose unknown charge or reservation
-    overrun the owner has seen and accepts as retained exposure. A provider-admission
-    record written later (a pause or a switch) can only tighten it: a provider must then
-    be allowed by both records, until the owner appends a new authority record.
+    The latest record identifies the exact call ids whose unknown charges or overruns
+    the owner acknowledges. In strict authority mode its providers and sublimit further
+    restrict dispatch. The current provider-admission record applies in all modes.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)

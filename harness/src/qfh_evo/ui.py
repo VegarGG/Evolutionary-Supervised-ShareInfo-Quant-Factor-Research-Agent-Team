@@ -38,6 +38,7 @@ from qfh_evo.runner import (
     configure_dsh_session,
     install_dsh_plugin,
     open_stage_a_ledger,
+    profile_models,
     resolve_upstream_credentials,
 )
 from qfh_evo.systems import load_systems_config
@@ -83,6 +84,7 @@ def prepare_ui_session(
             ledger_override=ledger_override,
             offline=offline,
         )
+        evo_ledger.check_admission(profile_models(roles_cfg, profile_name))
         creds = resolve_upstream_credentials(private_dir, roles_cfg, profile_name, offline=offline)
 
     zones = ZoneDirs.under(private_dir / dspec["dir"] / "snapshots")
@@ -196,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
         "--sublimit-cny",
         type=float,
         default=None,
-        help="tighten the Stage A sublimit for this launch; it can never raise it",
+        help="Stage A total exposure limit in CNY (default: roles.yaml)",
     )
     parser.add_argument("--install-plugin", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
