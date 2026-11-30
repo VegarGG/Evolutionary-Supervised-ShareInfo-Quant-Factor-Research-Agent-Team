@@ -10,10 +10,12 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import pytest
+from qfr_core.config import EpochConfig, WindowConfig
 from qfr_core.data.qlib import QlibDirectory, QlibError
 from qfr_eval.ingest import cn
 from qfr_eval.ingest.cn import IngestError, ingest_cn, manifest_sha256, safe_extract
 from qfr_eval.ingest.config import load_cn
+from qfr_eval.ingest.subset import build_csi300_subset_snapshots
 
 CONFIG = load_cn(Path("configs"))
 CALENDAR = [date(2019, 1, 1) + timedelta(days=i) for i in range(40) if (i % 7) < 5]
@@ -125,6 +127,37 @@ def test_ingest_builds_the_panel_with_raw_prices_membership_and_benchmark(tmp_pa
     assert source.release_tag == "2024-01-31"
     assert source.source_details["checksum_from"] == "release_manifest"
     assert source.checks["raw_close_share_in_range"] == 1.0
+
+
+def test_versioned_stock_build_hides_future_entrants_until_scheduled_selection(tmp_path):
+    tree = qlib_tree(tmp_path / "src", with_index=False)
+    (tree / "instruments/csi300.txt").write_text(
+        f"SH600000\t{CALENDAR[0]}\t{CALENDAR[10]}\nSZ000001\t{CALENDAR[15]}\t{CALENDAR[-1]}\n"
+    )
+    archive = archive_of(tree, tmp_path / "data.tgz")
+    epoch = EpochConfig(
+        epoch_id="unit",
+        version="1",
+        embargo_trading_days=1,
+        W0=WindowConfig(start=CALENDAR[0], end=CALENDAR[8]),
+        W1=WindowConfig(start=CALENDAR[10], end=CALENDAR[14]),
+        W2=WindowConfig(start=CALENDAR[16], end=CALENDAR[20]),
+        W3=WindowConfig(start=CALENDAR[22], end=CALENDAR[-1]),
+    )
+    output = build_csi300_subset_snapshots(
+        archive,
+        tmp_path,
+        epoch,
+        dataset_id="csi300_s2",
+        subset_size=1,
+        rebalance_dates=[CALENDAR[18]],
+    )
+    full, research = output.snapshots["full"], output.snapshots["research"]
+    assert full.manifest.source_details["epoch_config"] == epoch.model_dump(mode="json")
+    assert research.manifest.source_details == {}
+    assert set(research.panel()["instrument"]) == {"SH600000"}
+    assert full.panel().filter(pl.col("instrument") == "SZ000001")["date"].min() == CALENDAR[18]
+    assert full.calendar().filter(pl.col("date") == CALENDAR[18])["benchmark_ret"].item() is None
 
 
 def test_building_the_panel_in_batches_gives_the_same_snapshot_data(tmp_path, release, monkeypatch):

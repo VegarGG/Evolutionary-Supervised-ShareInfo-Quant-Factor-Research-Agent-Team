@@ -38,7 +38,7 @@ from datetime import date, timedelta
 
 import numpy as np
 import pytest
-from qfr_core.metrics.factor import MetricSettings, evaluate_factor
+from qfr_core.metrics.factor import MetricSettings, _turnover, evaluate_factor
 from qfr_core.metrics.matrix import Market
 
 DAYS = [date(2020, 1, 6) + timedelta(days=i) for i in range(6)]
@@ -119,6 +119,7 @@ def test_quantiles_long_short_and_turnover(result):
     np.testing.assert_allclose(result.series.ls_net[1:4], net, atol=1e-12)
     assert np.isnan(result.series.ls_net[0])
     assert m.ls_net_mean == pytest.approx(0.002)
+    assert m.ls_gross_on_net_dates == pytest.approx(ls[1:].mean())
     assert m.ls_net_sharpe == pytest.approx(net.mean() / net.std(ddof=1) * math.sqrt(252))
     assert m.monotonicity == pytest.approx(8.5 / math.sqrt(95))
     assert m.rank_autocorrelation == pytest.approx(2.8 / 3)
@@ -164,3 +165,82 @@ def test_library_correlation_is_vacuous_when_empty_and_reports_the_argmax(result
     assert m.library_correlation.vacuous is False
     assert m.library_correlation.max_abs == pytest.approx(1.0)
     assert m.library_correlation.argmax == "reverse"  # Ties keep the first name in order.
+
+
+def test_baskets_are_fixed_before_future_prices_become_known():
+    base = market()
+    base.close[2, -1] = np.nan  # E was held at t0. Its exit price is missing.
+    result = evaluate_factor(F, base, DAYS[0], DAYS[-1], 1, SETTINGS)
+    # Do not promote D into the top basket or drop E's allocation silently.
+    assert np.isnan(result.series.quantile_returns[0, -1])
+    assert result.series.quantile_returns[0, -2] == pytest.approx(Y[0, -2])
+    assert np.isnan(result.series.ls[0])
+    # A missing mark on the previous holding prevents measuring the transition cost.
+    assert np.isnan(result.series.top_turnover[1])
+    assert result.series.top_turnover[3] == 1
+
+
+def test_staggered_turnover_computes_weight_drift_expansions_and_contractions():
+    held = np.array(
+        [
+            [1, 1, 0],
+            [0, 0, 1],
+            [1, 0, 0],
+            [1, 1, 0],
+            [1, 1, 0],
+            [1, 1, 0],
+        ],
+        dtype=bool,
+    )
+    marks = np.zeros(held.shape)
+    marks[0, :2] = [0.20, -0.20]  # Prior 50/50 weights mark to 60/40 at t2's fill.
+    marks[3, :2] = [0.40, -0.40]  # Same holdings still need a 20% rebalance at t5.
+    np.testing.assert_allclose(
+        _turnover(held, marks, 2), [np.nan, np.nan, 0.4, 1.0, 0.5, 0.2], atol=1e-14
+    )
+    held[3] = False
+    assert np.isnan(_turnover(held, marks, 2)[5])  # No old weights after a skipped interval.
+
+
+def test_top_basket_excess_applies_long_only_fees_and_spread_uses_ls_costs():
+    base = market()
+    base.benchmark_ret[:] = 0.0
+    settings = SETTINGS.model_copy(update={"buy_bps": 30.0, "sell_bps": 70.0})
+    result = evaluate_factor(F, base, DAYS[0], DAYS[-1], 1, settings)
+    # Gross high basket at t1..3 = .01, -.01, 0. Rebalanced turnover is 0,1,1.
+    active = np.array([0.01, -0.02, -0.01])
+    assert result.metrics.top_net_excess_ir == pytest.approx(
+        active.mean() / active.std(ddof=1) * math.sqrt(252)
+    )
+    np.testing.assert_allclose(result.series.ls_net[1:4], [0.02, -0.032, 0.018], atol=1e-12)
+
+
+def test_declared_horizon_applies_to_returns_rebalances_and_benchmark_excess():
+    h = 2
+    settings = SETTINGS.model_copy(update={"primary_horizon": h})
+    days = [DAYS[0] + timedelta(days=i) for i in range(14)]
+    instruments = np.arange(5)
+    factor = np.tile(instruments, (len(days), 1)).astype(float)
+    returns = np.where((np.arange(len(days))[:, None] + instruments) % 5, 0.01, 0.02)
+    bench = 0.04 + 0.001 * np.arange(len(days))
+    base = Market.from_matrices(
+        days,
+        NAMES,
+        np.cumprod(1 + returns, axis=0),
+        np.ones_like(factor, dtype=bool),
+        minimum=2,
+        benchmark_ret=bench,
+    )
+    result = evaluate_factor(factor, base, days[0], days[-1], 1, settings)
+    holding_returns = (1 + returns[2:-1]) * (1 + returns[3:]) - 1
+    ls = holding_returns[:, -1] - holding_returns[:, 0]
+    active = holding_returns[:, -1] - ((1 + bench[2:-1]) * (1 + bench[3:]) - 1)
+    assert np.isnan(result.series.ls_net[:h]).all()  # Each new sleeve needs a prior rebalance.
+    np.testing.assert_allclose(result.series.ls[: len(ls)], ls, atol=1e-14)
+    assert result.metrics.ls_net_sharpe == pytest.approx(
+        ls[h:].mean() / ls[h:].std(ddof=1) * math.sqrt(252 / h), abs=1e-10
+    )
+    assert result.metrics.top_net_excess_ir == pytest.approx(
+        active[h:].mean() / active[h:].std(ddof=1) * math.sqrt(252 / h)
+    )
+    assert result.metrics.top_net_excess_ir < 0 < holding_returns[:, -1].mean()

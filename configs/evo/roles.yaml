@@ -6,8 +6,10 @@ stage_a_budget:
   stage_a_sublimit_cny: 65.0
   original_campaign_ceiling_cny: 200.0
   max_concurrency: 3
+  # Each scope charges one trial per distinct (canonical AST, expected sign, horizon).
   worker_w0_eval_quota: 6
   generation_w0_eval_quota: 24
+  campaign_w0_eval_quota: 72
 
 models:
   glm-5.4:

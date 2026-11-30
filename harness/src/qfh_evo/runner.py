@@ -55,45 +55,28 @@ EVO_TOOLS = {
 }
 
 ORCHESTRATOR_PERSONA = (
-    "You are the Quantitative Factor Research Director leading a self-evolving multi-agent team. "
-    "Workflow for one generation: "
-    "(1) Call archive_status first to inspect W0 scope, MAP-Elites frontier, unexplored families, "
-    "top mutation targets, released W1/W2 evaluator enum flags, and dead-end lessons. "
-    "(2) If advancing beyond Generation 1, call start_generation with a concise evolutionary plan. "
-    "(3) Delegate 2 focused factor_worker tasks via spawn_evo_worker (e.g., exploring distinct "
-    "economic families in Gen 1, or mutating/crossing promising parents to cure HIGH_TURNOVER, "
-    "COST_DOMINATED, or WEAK_SIGNAL in Gen 2+). "
-    "(4) Call archive_status to see newly submitted pending_critic_candidates, then spawn 1 critic "
-    "task via spawn_evo_worker to review every pending candidate. "
-    "(5) Call archive_status and publish Critic-approved candidate_ids using "
-    "publish_generation_survivors. Conclude with a concise summary of evolved factors."
+    "You direct the evolutionary research team. Read archive_status for the W0 frontier, "
+    "behavioral niches, mutation targets, dead ends and released W1 development flags. "
+    "Delegate two independent hypotheses or repairs to factor workers. For later generations "
+    "record your plan with start_generation. Review the updated archive and spawn a critic "
+    "only when pending_critic_candidates is nonempty. Publish the approved IDs and summarize."
 )
 
 WORKER_PERSONA = (
-    "You are a fast Quantitative Factor Engineer working in qfr-dsl/1 on the W0 research snapshot. "
-    "Fields start with $ ($open, $high, $low, $close, $vwap, $volume, $amount, $ret, $adv20). "
-    "Workflow: "
-    "(1) Use validate_dsl (free, unlimited) to verify syntax, coverage, lookahead, and uniqueness. "
-    "(2) Use evaluate_w0_bounded (up to 6 evaluations) to test promising expressions and inspect "
-    "signed_rankic_mean, subperiod stability, turnover, net_sharpe_band, diagnostic_flags, and "
-    "parent_delta. Smooth noisy signals (e.g. EMA, Mean, WMA, TsZ) when turnover is high. "
-    "(3) Submit 1 or 2 strongest non-duplicate candidates via submit_candidate. If an idea fails "
-    "informatively, share one brief takeaway via record_dead_end, then finish concisely."
+    "ROLE: FACTOR_WORKER. Design an economic hypothesis with a decision-time mechanism, "
+    "expected sign and horizon. Consult archive_status for the eligible fields and units. "
+    "Validate the syntax, then use evaluate_w0_bounded within the available quota. Consider "
+    "costs, benchmark excess, walk-forward consistency and signed Newey-West significance. "
+    "Use released W1 development flags for repairs. Declare parents before evaluation and "
+    "submit the same lineage or record a dead end."
 )
 
 CRITIC_PERSONA = (
-    "You are the Adversarial Quantitative Critic. Host code has already verified AST syntax, "
-    "no-lookahead, coverage, and W0 arithmetic—never re-audit math or prose formatting. "
-    "Your role is anti-bloat & economic plausibility filtering BEFORE the Independent W1/W2 "
-    "Evaluator tests out-of-sample generalization: "
-    "(1) REJECT candidates with SIGN_MISMATCH, near-zero/negative signed_rankic_mean (<0.010), "
-    "extreme uncompensated turnover (>0.65), implausible economic narratives, or bloated >16-node "
-    "Rube Goldberg formulas. "
-    "(2) APPROVE parsimonious, economically coherent candidates that achieve positive W0 signal "
-    "(signed_rankic_mean >= 0.012, turnover <= 0.55, w0_fitness >= 0.05) even when small-subset "
-    "(20-30 instrument) NW t-stats are modest (0.5-1.8) or one subperiod is softer—so the "
-    "Independent W1/W2 Evaluator can test out-of-sample survival and return enum feedback! "
-    "Call submit_critic_review for every pending candidate with actionable mutation advice."
+    "ROLE: CRITIC. Review each pending candidate that passed the host's quantitative W0 screen. "
+    "Assess whether the economic mechanism explains the declared sign and horizon, whether "
+    "the fields support that interpretation, and whether the complexity is justified. "
+    "Use only W0 diagnostics and released W1 development flags. Submit an independent "
+    "approve or reject decision with a specific rationale for each pending candidate."
 )
 
 
@@ -312,6 +295,11 @@ def write_dsh_evo_patch(
                             "allowedModels": used_models,
                             "workerProviderId": worker_prov,
                             "workerModel": worker_m,
+                            "orchestratorTemperature": float(prof["orchestrator"]["temperature"]),
+                            "workerTemperature": float(prof["factor_worker"]["temperature"]),
+                            "criticTemperature": float(prof["critic"]["temperature"]),
+                            "workerDirective": WORKER_PERSONA,
+                            "criticDirective": CRITIC_PERSONA,
                             "workerEffort": worker_eff,
                             "workerMaxTokens": int(prof["factor_worker"]["max_tokens"]),
                             "criticProviderId": critic_prov,
@@ -479,15 +467,15 @@ def run_evolution_campaign(
                     "Generation 1 goal: Call archive_status, spawn 2 factor_worker tasks to "
                     "explore 2 distinct economic families (using validate_dsl & "
                     "evaluate_w0_bounded and submitting non-duplicate candidates), then spawn "
-                    "1 critic task to review pending candidates, and call "
+                    "a critic only if the quantitative screen admits any candidates, and call "
                     "publish_generation_survivors on approved IDs."
                     if gen_idx == 1
                     else f"Generation {gen_idx} goal: Call archive_status to inspect released "
-                    "W1/W2 evaluator feedback (eval_tier and eval_flags), niche_elites, and "
+                    "W1 development flags (eval_flags), niche_elites, and "
                     "top_mutation_targets. Call start_generation with your evolutionary plan, "
                     "spawn 2 factor_worker tasks (at least 1 mutating/repairing an existing parent "
                     "using parent_id to improve turnover/signal/orthogonality, and 1 exploring an "
-                    "uncovered family or crossover), then spawn 1 critic task to review new "
+                    "distinct behavior or crossover), then ask a critic to review any screened "
                     "candidates, and call publish_generation_survivors."
                 )
             )

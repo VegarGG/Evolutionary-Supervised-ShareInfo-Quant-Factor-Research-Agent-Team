@@ -58,7 +58,7 @@ def _make_fixture_world(tmp_path: Path):
         for s in symbols:
             # Persistent AR(1) drift so 5-day momentum has positive RankIC across W0/W1/W2!
             shock = float(rng.normal(0.0, 0.012))
-            drifts[s] = 0.65 * drifts[s] + 0.35 * shock
+            drifts[s] = 0.92 * drifts[s] + 0.35 * shock
             ret = drifts[s] + float(rng.normal(0.0, 0.006))
             prices[s] = max(0.20, prices[s] * (1.0 + ret))
             c = round(prices[s], 4)
@@ -71,6 +71,9 @@ def _make_fixture_world(tmp_path: Path):
                     "high": round(c * 1.006, 4),
                     "low": round(c * 0.994, 4),
                     "close": c,
+                    "source_close": c,
+                    "cash_cny": 0.0,
+                    "units_after": 1.0,
                     "volume": v,
                     "amount": round(c * v, 2),
                     "factor": 1.0,
@@ -329,16 +332,14 @@ def test_daemon_archive_evaluator_e2e_and_w3_zero_leak_invariant(tmp_path: Path)
         assert rep1["tier"] == rep2["tier"]
         assert rep1["reason_codes"] == rep2["reason_codes"]
         assert rep1["diagnostic_flags"] == rep2["diagnostic_flags"]
-        # While Owner-only private W3 records capture the difference!
+        # Polling never opens the holdout, even for a confirmed version.
         own1 = json.loads((tmp_path / f"eval_private_1/owner_evidence/{cid}.json").read_text())
         own2 = json.loads((tmp_path / f"eval_private_2/owner_evidence/{cid}.json").read_text())
         assert own1["protocol_version"] == str(full_proto["version"])
         assert own1["evaluator_code_version"] == rep1["evaluator_code_version"]
         assert len(own1["protocol_sha256"]) == 64
-        assert (
-            own1["windows"]["W3_HOLDOUT_OWNER_ONLY"]["factor"]["rankic_mean"]
-            != own2["windows"]["W3_HOLDOUT_OWNER_ONLY"]["factor"]["rankic_mean"]
-        )
+        assert set(own1["windows"]) <= {"W1", "W2"}
+        assert set(own2["windows"]) <= {"W1", "W2"}
 
         # Sync feedback back into ShareInfo Archive for Generation 2!
         status1 = call("archive_status", "orch-1")
@@ -657,8 +658,8 @@ def test_bounded_workbench_atomic_concurrent_generation_quota(
     assert denied[0]["reason_code"] == "W0_GENERATION_QUOTA_EXHAUSTED"
     # Worker 2 was rejected atomically before evaluate_factor was ever invoked for its expression!
     assert bwb.quota_status("w1", 1)["generation_used"] == 1
-    # Worker 1 runs evaluate_factor 3 times (full W0 + early + late); worker 2 runs 0.
-    assert eval_calls["n"] == 3
+    # Purged folds reuse the full-window daily series. The denied worker runs no evaluation.
+    assert eval_calls["n"] == 1
 
 
 def test_evaluator_recovers_unreleased_feedback_after_interruption(

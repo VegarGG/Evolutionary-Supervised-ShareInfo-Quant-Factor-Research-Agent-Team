@@ -101,3 +101,12 @@ def test_pbo_rejects_bad_shapes():
         pbo(np.zeros((10, 3)), blocks=3)
     with pytest.raises(ValueError):
         pbo(np.zeros((6, 3)), blocks=4)
+
+
+def test_newey_west_preserves_calendar_gaps_and_caps_bandwidth():
+    sparse = np.array([1.0, np.nan, 2.0, np.nan, 4.0])
+    observed = sparse[np.isfinite(sparse)]
+    # Every lag-one covariance contribution is zero on this calendar.
+    expected = observed.mean() / (observed.std(ddof=0) / math.sqrt(3))
+    assert newey_west_t(sparse, 1) == pytest.approx(expected)
+    assert newey_west_t(sparse, 12) == pytest.approx(newey_west_t(sparse, 4))

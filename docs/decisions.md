@@ -1119,3 +1119,33 @@ released-report matching. Evidence: `docs/harness/TYPED_EVIDENCE_2026-11-17.md`.
 ## 2026-11-26 — Formula descriptions and owner pause
 
 Bind the displayed formula and its prose to the selected executable inspection. The native GLM 5.4 profile requires an explicit Zhipu effort mapping. The owner paused all paid admissions after the Flash arms consumed 1,283,905 tokens. Keep the original ledger, both historical reservations, partial adaptive evidence and both unstarted 5.4 arms. The shared empty provider allowlist rejects new requests while allowing in-flight settlement. [Trial and shutdown record](harness/FORMULA_MATRIX_2026-11-26.md)
+
+## 2026-11-30 — Post-Stage-A quantitative remediation
+
+Routine evaluation stops after the first failed gate. Research agents receive W1
+development flags. A separate owner action binds holdout access to the digest of
+an already confirmed candidate. Historical reports with inseparable development
+and confirmation flags supply no flags to new model sessions.
+
+The W0 search budget counts each canonical expression, sign and horizon combination.
+The default campaign ceiling is 72, equivalent to three generation quotas of 24.
+Before Critic review, the host applies the development signal and coverage floors,
+a signed Newey–West t floor of 2, a 75% positive-fold minimum, a 0.55 turnover
+ceiling, a nonnegative horizon-matched net excess IR and a fitness floor of 0.05.
+These settings are prospective. Rank fingerprints use expected sign when assigning
+behavioral niches. The owner can supply a persistent promoted library and audit
+selection statistics against the ledger of search and official evaluations.
+
+Future ETF builds require dated eligibility evidence and multiplicative price
+adjustment evidence. New stock subsets sample the contemporaneous index on
+scheduled selection dates. A new dataset records its epoch in the full snapshot.
+The historical ETF results inherit the price-adjustment defect on dividend payers.
+Synthetic controls and the mock native smoke exercise the new implementation.
+Gate power on actual market data and the choice of a fresh confirmatory epoch remain
+open for Stage B.
+
+In the seeded ETF test panel, the placebo passed 0 of 100 replicates. Planted
+loadings of 0.20 and 0.40 passed 26 and 95 of 100. Both settings used seed 409,
+a one-session horizon, noise persistence 0.9, 20 cumulative trials and a
+10-strategy cohort. The calibration split W0 into two disjoint date ranges.
+The loadings describe the synthetic control and have no direct market IC interpretation.

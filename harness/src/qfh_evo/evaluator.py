@@ -1,12 +1,9 @@
-"""Independent Pull-Only Evaluator Zone (W1 / W2 / W3 + Multiple-Testing Trial Ledger).
+"""Independent evaluator for official factor trials.
 
-Enforces Non-Negotiable Invariants 1-9 and 12:
-- Reads ONLY the full snapshot in the evaluation zone; zero LLM, zero network, deterministic.
-- Polls published candidate manifests from the append-only Outbox on its own schedule.
-- Evaluates W1 (screening/dev gate), W2 (validation gate), and W3 (untouched holdout).
-- Records EVERY evaluated version (including failures) in the Official Trial Ledger.
-- Stores W3 holdout numbers ONLY in owner_private_dir; NEVER releases W3 numbers or any
-  free text to the Feedback directory—only tier decisions, ReasonCodes, and DiagnosticFlags.
+Routine polls apply W1 development gates and then sealed W2 confirmation.
+Diagnostic feedback comes only from W1. An explicit, owner-private record
+opens the holdout for one previously confirmed version. Trial counts come from
+read-only W0 ledgers, official evaluations and pending outbox publications.
 """
 
 from __future__ import annotations
@@ -14,26 +11,44 @@ from __future__ import annotations
 import hashlib
 import importlib.metadata
 import json
-import math
+import re
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import polars as pl
 from qfr_core.backtest import BacktestSettings, run_backtest
-from qfr_core.config import EpochConfig, canonical_json
+from qfr_core.config import EpochConfig, WindowConfig, canonical_json
 from qfr_core.contracts import DiagnosticFlag, ReasonCode
+from qfr_core.data.panel import DATE, INSTRUMENT
 from qfr_core.data.snapshot import read_snapshot
 from qfr_core.dsl import DslError, DslLimits, compile_expression
 from qfr_core.eligibility import Eligibility
-from qfr_core.metrics.factor import MetricSettings, evaluate_factor
+from qfr_core.metrics import factor as factor_module
+from qfr_core.metrics import stats as stats_module
+from qfr_core.metrics.factor import FactorMetrics, MetricSettings, evaluate_factor
 from qfr_core.metrics.matrix import Market
+from qfr_core.metrics.stats import (
+    newey_west_lag,
+    newey_west_t,
+    nonoverlapping_net_returns,
+    selection_statistics,
+)
 from qfr_core.operators import evaluate
 
+from qfh_evo.protocol_card import load_screening_config, validate_factor_fields
 
-def _eval_flags_for_window(m, bt_drawdown: float, gates: dict[str, Any], sign: int) -> list[str]:
+
+def _eval_flags_for_window(
+    m: FactorMetrics,
+    bt_drawdown: float,
+    gates: dict[str, Any],
+    sign: int,
+    flags_cfg: dict[str, Any],
+) -> list[str]:
     flags: list[str] = []
     if m.rankic_mean is None:
         flags.append(DiagnosticFlag.WEAK_SIGNAL.value)
@@ -41,66 +56,108 @@ def _eval_flags_for_window(m, bt_drawdown: float, gates: dict[str, Any], sign: i
         signed_ic = sign * m.rankic_mean
         if signed_ic < 0:
             flags.append(DiagnosticFlag.SIGN_MISMATCH.value)
-        elif signed_ic < float(gates.get("rankic_min", 0.015)):
+        elif signed_ic < float(gates["rankic_min"]):
             flags.append(DiagnosticFlag.WEAK_SIGNAL.value)
 
     max_turn = max(m.top_turnover or 0.0, m.bottom_turnover or 0.0)
-    if max_turn > float(gates.get("turnover_max", 0.65)):
+    if max_turn > float(gates["turnover_max"]):
         flags.append(DiagnosticFlag.HIGH_TURNOVER.value)
-
     if (
-        m.ls_gross_mean is not None
+        m.ls_gross_on_net_dates is not None
         and m.ls_net_mean is not None
-        and m.ls_gross_mean > 0
+        and m.ls_gross_on_net_dates > 0
         and m.ls_net_mean <= 0
     ):
         flags.append(DiagnosticFlag.COST_DOMINATED.value)
-
-    if m.monotonicity is not None and m.monotonicity < 0.45:
-        flags.append(DiagnosticFlag.LOW_MONOTONICITY.value)
-
     if (
-        not m.library_correlation.vacuous
-        and m.library_correlation.max_abs is not None
-        and m.library_correlation.max_abs > float(gates.get("library_correlation_max", 0.75))
+        m.min_quantile_size >= flags_cfg["min_quantile_size"]
+        and m.monotonicity is not None
+        and m.monotonicity < flags_cfg["monotonicity_min"]
+    ):
+        flags.append(DiagnosticFlag.LOW_MONOTONICITY.value)
+    if m.library_correlation.max_abs is not None and m.library_correlation.max_abs > float(
+        gates["library_correlation_max"]
     ):
         flags.append(DiagnosticFlag.CROWDED_WITH_LIBRARY.value)
-
     yearly_vals = [sign * v for v in m.yearly_rankic.values() if v is not None]
-    if len(yearly_vals) >= 2 and any(v < 0 for v in yearly_vals):
+    if len(yearly_vals) >= flags_cfg["min_years"] and any(v <= 0 for v in yearly_vals):
         flags.append(DiagnosticFlag.UNSTABLE_YEARLY.value)
-
-    if bt_drawdown > float(gates.get("drawdown_max", 0.30)):
+    if bt_drawdown > flags_cfg["drawdown_max"]:
         flags.append(DiagnosticFlag.HIGH_DRAWDOWN.value)
     return flags
 
 
-def _deflated_sharpe_proxy(sharpe_obs: float | None, n_trials: int, days: int) -> float | None:
-    """Multiple-testing adjusted Sharpe probability proxy (Bailey & Lopez de Prado style)."""
-    if sharpe_obs is None or not math.isfinite(sharpe_obs) or days < 20:
-        return None
-    eff_n = max(1, n_trials)
-    # Expected max annualized Sharpe under null across eff_n trials
-    euler_gamma = 0.5772156649
-    if eff_n == 1:
-        sr0 = 0.0
-    else:
-        z1 = math.sqrt(2.0 * math.log(eff_n))
-        sr0 = (1.0 - euler_gamma) * z1 + euler_gamma * math.sqrt(2.0 * math.log(eff_n * math.e))
-        # Scale standard normal max to annualized Sharpe standard error ~ sqrt(252 / days)
-        sr0 *= math.sqrt(252.0 / days) * 0.5
-    se = math.sqrt((1.0 + 0.5 * (sharpe_obs**2) / 252.0) * (252.0 / days))
-    if se <= 1e-12:
-        return None
-    z = (sharpe_obs - sr0) / se
-    return round(0.5 * (1.0 + math.erf(z / math.sqrt(2.0))), 4)
+def _w1_factor_gate(metrics: FactorMetrics, gates: dict[str, Any], coverage_min: float) -> bool:
+    return (
+        metrics.coverage is not None
+        and metrics.coverage >= coverage_min
+        and metrics.top_net_excess_ir is not None
+        and metrics.top_net_excess_ir >= gates.get("horizon_top_net_excess_ir_min", 0.0)
+        and all(
+            value is not None and metrics.sign * value >= gates[key]
+            for value, key in (
+                (metrics.rankic_mean, "rankic_min"),
+                (metrics.rankic_ir, "ir_min"),
+                (metrics.rankic_t_nw, "nw_t_min"),
+            )
+        )
+        and all(
+            value is not None and value <= gates["turnover_max"]
+            for value in (metrics.top_turnover, metrics.bottom_turnover)
+        )
+        and (
+            metrics.library_correlation.vacuous
+            or (
+                metrics.library_correlation.max_abs is not None
+                and metrics.library_correlation.max_abs <= gates["library_correlation_max"]
+            )
+        )
+    )
+
+
+def _w2_factor_gate(metrics: FactorMetrics, gates: dict[str, Any]) -> bool:
+    return (
+        metrics.rankic_mean is not None
+        and metrics.sign * metrics.rankic_mean >= gates["rankic_min"]
+        and metrics.rankic_ir is not None
+        and metrics.sign * metrics.rankic_ir >= gates["ir_min"]
+        and metrics.ls_net_sharpe is not None
+        and metrics.ls_net_sharpe >= gates["ls_net_sharpe_min"]
+        and metrics.top_net_excess_ir is not None
+        and metrics.top_net_excess_ir >= gates.get("horizon_top_net_excess_ir_min", 0.0)
+    )
+
+
+def _acceptance_gate(
+    stats: dict, gates: dict, correlation: float | None, empty_library: bool
+) -> bool:
+    return (
+        stats["trial_history_complete"]
+        and stats["complete_share"] >= gates["complete_data_min"]
+        and stats["dsr"] is not None
+        and stats["dsr"] >= gates["dsr_min"]
+        and stats["net_t_nw"] is not None
+        and stats["net_t_nw"] >= gates["hlz_t_min"]
+        and (
+            stats["pbo_status"] == "single_strategy"
+            or (stats["pbo"] is not None and stats["pbo"] <= gates["pbo_max"])
+        )
+        and (
+            empty_library
+            or (correlation is not None and correlation <= gates["library_correlation_max"])
+        )
+    )
 
 
 def compute_evaluator_code_version() -> str:
     """Return a deterministic identifier binding evaluator code + qfr-core package version."""
     qfr_ver = importlib.metadata.version("qfr-core")
-    src_sha = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:12]
-    return f"qfh-evo-evaluator/{qfr_ver}+{src_sha}"
+    digest = hashlib.sha256()
+    for source in (__file__, factor_module.__file__, stats_module.__file__):
+        digest.update(Path(source).read_bytes())
+    digest.update(canonical_json(load_screening_config()["diagnostic_flags"]).encode())
+    src_sha = digest.hexdigest()[:12]
+    return f"qfh-evo-evaluator/2/{qfr_ver}+{src_sha}"
 
 
 class IndependentEvaluator:
@@ -115,6 +172,11 @@ class IndependentEvaluator:
         outbox_dir: Path,
         feedback_dir: Path,
         owner_private_dir: Path,
+        research_snapshot_id: str | None = None,
+        w0_trial_ledger: Path | None = None,
+        campaigns_root: Path | None = None,
+        promoted_library: Path | None = None,
+        default_promoted_library: Path | None = None,
     ) -> None:
         self.snapshot = read_snapshot(full_snapshot_path, verify=True)
         if self.snapshot.manifest.zone != "full":
@@ -134,8 +196,15 @@ class IndependentEvaluator:
         self.limits = DslLimits.from_protocol(protocol["dsl"])
         self.metric_settings = MetricSettings.from_protocol(protocol)
         self.bt_settings = BacktestSettings.from_protocol(protocol, None, None)
-        self.panel = self.snapshot.panel()
-        self.market = Market.from_panel(self.panel, self.eligibility, self.snapshot.calendar())
+        self.research_snapshot_id = research_snapshot_id
+        self.epoch_sha256 = hashlib.sha256(
+            canonical_json(epoch.model_dump(mode="json")).encode()
+        ).hexdigest()
+        self.w0_trial_ledger = w0_trial_ledger
+        self.campaigns_root = campaigns_root
+        self.promoted_library = promoted_library
+        self.default_promoted_library = default_promoted_library
+        self.flags_cfg = load_screening_config()["diagnostic_flags"]
 
         self.ledger_path = self.owner_private_dir / "official_trial_ledger.sqlite3"
         self._init_ledger()
@@ -207,25 +276,242 @@ class IndependentEvaluator:
         finally:
             conn.close()
 
-    def _library_matrices(self) -> dict[str, np.ndarray]:
-        """Load expressions of previously accepted w2_pass library factors."""
-        lib: dict[str, np.ndarray] = {}
-        with self._db() as db:
-            rows = db.execute(
-                "SELECT candidate_id, canonical_expression FROM trial_ledger WHERE tier='w2_pass'"
-            ).fetchall()
-        for r in rows:
-            try:
-                comp = compile_expression(r["canonical_expression"], self.limits)
-                lib[r["candidate_id"]] = self.market.matrix(
-                    evaluate(self.panel, comp.tree, self.eligibility)
+    def _library_expressions(self) -> dict[str, str]:
+        """Only owner-promoted factors can influence future research-visible W1 flags."""
+        path = self.promoted_library
+        if path is None:
+            path = self.default_promoted_library
+            if path is None or not path.is_file():
+                return {}
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if (record["protocol_id"], str(record["protocol_version"])) != (
+            self.protocol["protocol_id"],
+            self.protocol_version,
+        ) or not isinstance(record["factors"], dict):
+            raise ValueError("promoted library is incompatible with evaluator protocol")
+        return {f"promoted:{key}": expr for key, expr in record["factors"].items()}
+
+    def _evaluate_window(
+        self,
+        window: WindowConfig,
+        expression: str,
+        sign: int,
+        horizon: int,
+        library: dict[str, str],
+    ):
+        # The DSL only receives historical rows through this specific window's endpoint.
+        if window.end is None:
+            raise ValueError("window end must be resolved")
+        prefix = pl.col(DATE) <= window.end
+        panel = self.snapshot.scan_panel().filter(prefix).sort(INSTRUMENT, DATE).collect()
+        market = Market.from_panel(panel, self.eligibility, self.snapshot.calendar().filter(prefix))
+
+        def matrix(expr: str):
+            compiled = compile_expression(expr, self.limits)
+            validate_factor_fields(compiled.analysis.fields, self.protocol)
+            return market.matrix(evaluate(panel, compiled.tree, self.eligibility))
+
+        mat = matrix(expression)
+        lib = {key: matrix(expr) for key, expr in library.items()}
+        settings = self.metric_settings.model_copy(update={"primary_horizon": horizon})
+        factor = evaluate_factor(mat, market, window.start, window.end, sign, settings, lib)
+        bt = run_backtest(sign * mat, market, window.start, window.end, self.bt_settings)
+        return factor, bt.metrics
+
+    def _selection_evidence(self, manifest: dict, returns: np.ndarray) -> dict:
+        """Read owner-configured ledgers, counting W0 tuples per campaign and all official looks."""
+        paths = {self.w0_trial_ledger} if self.w0_trial_ledger else set()
+        official = {self.ledger_path}
+        outboxes = {self.outbox_dir.resolve()}
+        if self.campaigns_root is not None:
+            paths.update(self.campaigns_root.glob("*/research/w0_trials.sqlite3"))
+            outboxes.update(path.resolve() for path in self.campaigns_root.glob("*/ipc/outbox"))
+            official.update(
+                self.campaigns_root.glob("*/eval_owner_private/official_trial_ledger.sqlite3")
+            )
+        campaign_look_sum = 0
+        w0_tuples = set()
+        tuple_observed = False
+        unidentified_w0 = False
+        candidate = (manifest["ast_hash"], manifest["expected_sign"], manifest["horizon_days"])
+        for path in sorted({p.resolve() for p in paths}):
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                rows = db.execute(
+                    "SELECT DISTINCT ast_hash, expected_sign, horizon_days, "
+                    "CASE WHEN json_valid(result_json) THEN "
+                    "json_extract(result_json, '$.snapshot_id') END "
+                    "FROM w0_trial_ledger"
+                ).fetchall()
+            matched = {tuple(row[:3]) for row in rows if row[3] == manifest["research_snapshot_id"]}
+            if (
+                matched
+                or not any(row[3] for row in rows)
+                or (self.w0_trial_ledger and path == self.w0_trial_ledger.resolve())
+            ):
+                unidentified_w0 |= any(row[3] is None for row in rows)
+            if self.w0_trial_ledger is None or path == self.w0_trial_ledger.resolve():
+                tuple_observed |= candidate in matched
+            campaign_look_sum += len(matched)
+            w0_tuples.update(matched)
+
+        w0_count = len(w0_tuples)
+        official_count = 1
+        accounted = {(self.outbox_dir.resolve(), manifest["candidate_id"])}
+        prior_protocol_looks = 0
+        peers = {}
+        history_complete = tuple_observed and not unidentified_w0
+        for path in sorted({p.resolve() for p in official}):
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                # Older official ledgers have neither the released projection nor its
+                # binding columns. The digest-bound owner evidence identifies their scope.
+                columns = {r[1] for r in db.execute("PRAGMA table_info(trial_ledger)")}
+                released_column = (
+                    "released_report_json" if "released_report_json" in columns else "NULL"
                 )
-            except Exception:
-                pass
-        return lib
+                records = db.execute(
+                    "SELECT candidate_id, ast_hash, owner_evidence_sha256, "
+                    + released_column
+                    + " FROM trial_ledger"
+                ).fetchall()
+            ledger_outbox = (
+                self.outbox_dir
+                if path == self.ledger_path.resolve()
+                else path.parent.parent / "ipc" / "outbox"
+            ).resolve()
+            for cid, ast_hash, digest, released_json in records:
+                accounted.add((ledger_outbox, cid))
+                released = json.loads(released_json) if released_json else {}
+                if released and released.get("full_snapshot_id") != self.snapshot.snapshot_id:
+                    continue
+                raw = (path.parent / "owner_evidence" / f"{cid}.json").read_bytes()
+                if hashlib.sha256(raw).hexdigest() != digest:
+                    raise ValueError("official trial evidence digest mismatch")
+                doc = json.loads(raw)
+                if doc["full_snapshot_id"] != self.snapshot.snapshot_id:
+                    continue
+                official_count += 1
+                if doc.get("protocol_sha256") != self.protocol_sha256:
+                    prior_protocol_looks += 1
+                    continue  # Count the look but never pool incompatible protocols.
+                if doc.get("evaluator_code_version") != self.evaluator_code_version:
+                    history_complete = False  # The current protocol has an uncomparable peer.
+                    continue
+                spec = (ast_hash, doc["expected_sign"], doc["horizon_days"])
+                if spec == candidate or spec[2] != candidate[2]:
+                    continue
+                window = doc["windows"].get("W1")
+                if window is None:
+                    continue  # Rejected before numerical evaluation.
+                sample = np.asarray(window["net_return_sample"], dtype=float)
+                if (
+                    sample.shape != returns.shape
+                    or window["factor"]["start"] != self.epoch.W1.start.isoformat()
+                    or window["factor"]["end"] != self.epoch.W1.end.isoformat()
+                ):
+                    history_complete = False
+                    continue
+                peers[spec] = sample
+        # Publication precedes evaluation, so simultaneous pollers can both account
+        # for the other look before either official result is committed. Only W1
+        # series from completed evaluations can enter the return-based CSCV cohort.
+        pending = 0
+        for directory in sorted(outboxes):
+            for entry in directory.glob("cand_*.json"):
+                if (directory, entry.stem) in accounted:
+                    continue
+                try:
+                    announced = json.loads(entry.read_text(encoding="utf-8"))
+                    if (
+                        not isinstance(announced, dict)
+                        or announced.get("candidate_id") != entry.stem
+                        or not isinstance(announced.get("research_snapshot_id"), str)
+                        or not re.fullmatch(r"[a-f0-9]{64}", announced["research_snapshot_id"])
+                    ):
+                        history_complete = False
+                        continue
+                    if announced["research_snapshot_id"] == manifest["research_snapshot_id"]:
+                        if (
+                            not announced.get("protocol_id")
+                            or not isinstance(announced.get("ast_hash"), str)
+                            or not re.fullmatch(r"[a-f0-9]{64}", announced["ast_hash"])
+                            or type(announced.get("expected_sign")) is not int
+                            or announced["expected_sign"] not in (-1, 1)
+                            or type(announced.get("horizon_days")) is not int
+                            or announced["horizon_days"] < 1
+                        ):
+                            history_complete = False
+                        pending += 1
+                except (OSError, ValueError):
+                    history_complete = False
+        gates = self.protocol["gates"]["acceptance"]
+        stats = selection_statistics(
+            returns, list(peers.values()), w0_count + official_count + pending, gates["pbo_blocks"]
+        )
+        stats.update(
+            w0_trials=w0_count,
+            w0_sum_across_campaigns=campaign_look_sum,
+            prior_protocol_official_trials=prior_protocol_looks,
+            official_trials=official_count,
+            pending_official_looks=pending,
+            trial_history_complete=history_complete,
+            net_t_nw=newey_west_t(returns, newey_west_lag(int(np.isfinite(returns).sum()), 1)),
+        )
+        return stats
+
+    def evaluate_owner_holdout(self, record_path: Path) -> Path:
+        """One-shot owner action for an already confirmed, digest-bound official version.
+
+        Supply a JSON file inside owner_private_dir/owner_unlocks with action
+        "unlock_holdout", candidate_id, and the official owner_evidence_sha256.
+        Polling never calls this operation. Its artifact remains owner-private.
+        """
+        if record_path.resolve().parent != (self.owner_private_dir / "owner_unlocks").resolve():
+            raise ValueError("unlock record must be in the owner-private owner_unlocks directory")
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        if record.get("action") != "unlock_holdout":
+            raise ValueError("missing explicit owner unlock action")
+        with self._db() as db:
+            row = db.execute(
+                "SELECT canonical_expression, owner_evidence_sha256 FROM trial_ledger "
+                "WHERE candidate_id=? AND tier='w2_pass' AND owner_evidence_sha256=?",
+                (record["candidate_id"], record["owner_evidence_sha256"]),
+            ).fetchone()
+            if row is None:
+                raise ValueError("unlock requires a matching W2-confirmed trial")
+            directory = self.owner_private_dir / "owner_evidence"
+            evidence = (directory / f"{record['candidate_id']}.json").read_bytes()
+            if hashlib.sha256(evidence).hexdigest() != row["owner_evidence_sha256"]:
+                raise ValueError("official trial evidence digest mismatch")
+            bound = json.loads(evidence)
+            if (
+                bound["full_snapshot_id"] != self.snapshot.snapshot_id
+                or bound["protocol_sha256"] != self.protocol_sha256
+                or bound["epoch_sha256"] != self.epoch_sha256
+                or bound["evaluator_code_version"] != self.evaluator_code_version
+            ):
+                raise ValueError(
+                    "unlock does not match the active snapshot, protocol and evaluator"
+                )
+            output = directory / f"holdout-{row['owner_evidence_sha256']}.json"
+            if not output.exists():
+                factor, bt = self._evaluate_window(
+                    self.epoch.W3,
+                    row["canonical_expression"],
+                    bound["expected_sign"],
+                    bound["horizon_days"],
+                    bound["library_expressions"],
+                )
+                artifact = {
+                    "visibility": "owner_only",
+                    "unlock": record,
+                    "factor": factor.metrics.model_dump(mode="json"),
+                    "reference_strategy": bt.model_dump(mode="json"),
+                }
+                self._atomic_write_bytes(output, (canonical_json(artifact) + "\n").encode("utf-8"))
+            return output
 
     def poll_once(self) -> list[dict[str, Any]]:
-        """Pull all unevaluated manifests from Outbox, evaluate W1/W2/W3, release enum feedback."""
+        """Pull published versions and release sequential development and confirmation verdicts."""
         processed: list[dict[str, Any]] = []
         with self._db() as db:
             seen_rows = {
@@ -252,8 +538,6 @@ class IndependentEvaluator:
         return processed
 
     def _evaluate_one(self, manifest: dict[str, Any], trial_number: int) -> dict[str, Any]:
-        import hashlib
-
         cid = manifest["candidate_id"]
         expr = manifest["canonical_expression"]
         sign = int(manifest["expected_sign"])
@@ -267,112 +551,62 @@ class IndependentEvaluator:
 
         try:
             compiled = compile_expression(expr, self.limits)
-            mat = self.market.matrix(evaluate(self.panel, compiled.tree, self.eligibility))
+            validate_factor_fields(compiled.analysis.fields, self.protocol)
+            if (
+                compiled.analysis.canonical_hash != manifest["ast_hash"]
+                or sign not in (-1, 1)
+                or horizon not in self.metric_settings.horizons
+            ):
+                reasons.append(ReasonCode.DECLARATION_MISMATCH.value)
         except DslError as exc:
             reasons.append(exc.code.value)
-            mat = None
 
-        if mat is not None:
-            settings = self.metric_settings.model_copy(update={"primary_horizon": horizon})
-            lib = self._library_matrices()
-
-            # W1 Evaluation (Out-of-W0 Development Gate)
-            w1_eval = evaluate_factor(
-                mat, self.market, self.epoch.W1.start, self.epoch.W1.end, sign, settings, lib
-            ).metrics
-            w1_bt = run_backtest(
-                sign * mat, self.market, self.epoch.W1.start, self.epoch.W1.end, self.bt_settings
-            ).metrics
-
-            # W2 Evaluation (Validation Gate)
-            w2_eval = evaluate_factor(
-                mat, self.market, self.epoch.W2.start, self.epoch.W2.end, sign, settings, lib
-            ).metrics
-            w2_bt = run_backtest(
-                sign * mat, self.market, self.epoch.W2.start, self.epoch.W2.end, self.bt_settings
-            ).metrics
-
-            # W3 Holdout Evaluation (STRICTLY PRIVATE TO OWNER — NEVER USED IN RELEASED FLAGS!)
-            assert self.epoch.W3.end is not None
-            w3_eval = evaluate_factor(
-                mat, self.market, self.epoch.W3.start, self.epoch.W3.end, sign, settings, lib
-            ).metrics
-            w3_bt = run_backtest(
-                sign * mat, self.market, self.epoch.W3.start, self.epoch.W3.end, self.bt_settings
-            ).metrics
-
-            w1_gates = self.protocol["gates"]["w1_factor"]
-            w2_gates = self.protocol["gates"]["w2_factor"]
-
-            cov_min = float(self.protocol.get("screening", {}).get("coverage_min", 0.75))
-            if (w1_eval.coverage or 0.0) < cov_min:
+        if (
+            self.research_snapshot_id is not None
+            and manifest.get("research_snapshot_id") != self.research_snapshot_id
+        ):
+            reasons.append(ReasonCode.DECLARATION_MISMATCH.value)
+        library = {}
+        if not reasons:
+            library = self._library_expressions()
+            w1, bt = self._evaluate_window(self.epoch.W1, expr, sign, horizon, library)
+            m = w1.metrics
+            gates = self.protocol["gates"]
+            coverage_min = self.protocol["screening"]["coverage_min"]
+            if m.coverage is None or m.coverage < coverage_min:
                 reasons.append(ReasonCode.LOW_COVERAGE.value)
-
-            # Collect diagnostic flags ONLY from W1 and W2 (never W3!)
             flags = sorted(
-                set(
-                    _eval_flags_for_window(w1_eval, w1_bt.max_drawdown, w1_gates, sign)
-                    + _eval_flags_for_window(w2_eval, w2_bt.max_drawdown, w1_gates, sign)
-                )
+                _eval_flags_for_window(m, bt.max_drawdown, gates["w1_factor"], sign, self.flags_cfg)
             )
-
-            w1_signed_ic = sign * (w1_eval.rankic_mean or 0.0)
-            w1_signed_ir = sign * (w1_eval.rankic_ir or 0.0)
-            w1_signed_t = sign * (w1_eval.rankic_t_nw or 0.0)
-            w1_turn = max(w1_eval.top_turnover or 0.0, w1_eval.bottom_turnover or 0.0)
-            w1_corr = w1_eval.library_correlation.max_abs or 0.0
-
-            w1_ok = (
-                not reasons
-                and w1_signed_ic >= float(w1_gates["rankic_min"])
-                and w1_signed_ir >= float(w1_gates["ir_min"])
-                and w1_signed_t >= float(w1_gates["nw_t_min"])
-                and w1_turn <= float(w1_gates["turnover_max"])
-                and (
-                    w1_eval.library_correlation.vacuous
-                    or w1_corr <= float(w1_gates["library_correlation_max"])
-                )
-            )
-
-            w2_signed_ic = sign * (w2_eval.rankic_mean or 0.0)
-            w2_signed_ir = sign * (w2_eval.rankic_ir or 0.0)
-            w2_net_sr = w2_eval.ls_net_sharpe or -999.0
-            w2_ok = (
-                w1_ok
-                and w2_signed_ic >= float(w2_gates["rankic_min"])
-                and w2_signed_ir >= float(w2_gates["ir_min"])
-                and w2_net_sr >= float(w2_gates["ls_net_sharpe_min"])
-            )
-
-            if w2_ok:
-                tier = "w2_pass"
-            elif w1_ok:
-                tier = "w1_pass"
-            else:
-                tier = "rejected"
-
-            owner_metrics = {
-                "W1": {
-                    "factor": w1_eval.model_dump(mode="json"),
-                    "reference_strategy": w1_bt.model_dump(mode="json"),
-                },
-                "W2": {
-                    "factor": w2_eval.model_dump(mode="json"),
-                    "reference_strategy": w2_bt.model_dump(mode="json"),
-                },
-                "W3_HOLDOUT_OWNER_ONLY": {
-                    "factor": w3_eval.model_dump(mode="json"),
-                    "reference_strategy": w3_bt.model_dump(mode="json"),
-                    "dsr_proxy": _deflated_sharpe_proxy(
-                        w3_eval.ls_net_sharpe, trial_number, w3_bt.days
-                    ),
-                    "trial_number": trial_number,
-                },
+            # Disjoint holding periods avoid counting overlapping labels as independent.
+            sample = nonoverlapping_net_returns(w1.series.ls_net, horizon)
+            stats = self._selection_evidence(manifest, sample)
+            owner_metrics["W1"] = {
+                "factor": m.model_dump(mode="json"),
+                "reference_strategy": bt.model_dump(mode="json"),
+                "selection_statistics": stats,
+                "net_return_sample": [float(x) if np.isfinite(x) else None for x in sample],
             }
+            if _w1_factor_gate(m, gates["w1_factor"], coverage_min) and _acceptance_gate(
+                stats,
+                gates["acceptance"],
+                m.library_correlation.max_abs,
+                m.library_correlation.vacuous,
+            ):
+                tier = "w1_pass"
+                w2, bt2 = self._evaluate_window(self.epoch.W2, expr, sign, horizon, library)
+                owner_metrics["W2"] = {
+                    "factor": w2.metrics.model_dump(mode="json"),
+                    "reference_strategy": bt2.model_dump(mode="json"),
+                }
+                if _w2_factor_gate(w2.metrics, gates["w2_factor"]):
+                    tier = "w2_pass"
 
-        # 1. Write Owner-Private Evidence (contains W1, W2, and W3 holdout numbers)
         owner_doc = {
             "schema": "qfh_evo.owner_evidence.v1",
+            "expected_sign": sign,
+            "horizon_days": horizon,
+            "library_expressions": library,
             "visibility": "owner_only",
             "hygiene_warning": "Never copy owner-only W3 evidence into research prompts.",
             "candidate_id": cid,
@@ -380,6 +614,7 @@ class IndependentEvaluator:
             "protocol_id": self.protocol["protocol_id"],
             "protocol_version": self.protocol_version,
             "protocol_sha256": self.protocol_sha256,
+            "epoch_sha256": self.epoch_sha256,
             "evaluator_code_version": self.evaluator_code_version,
             "full_snapshot_id": self.snapshot.snapshot_id,
             "evaluated_at": now,
@@ -447,6 +682,9 @@ def build_campaign_evaluator(
     outbox_dir: Path | None = None,
     feedback_dir: Path | None = None,
     owner_private_dir: Path | None = None,
+    promoted_library: Path | None = None,
+    w0_trial_ledger: Path | None = None,
+    campaigns_root: Path | None = None,
 ) -> IndependentEvaluator:
     """Construct an IndependentEvaluator for a configured Stage A dataset and campaign."""
     from qfr_core.data.snapshot import ZoneDirs, current_snapshot
@@ -458,18 +696,31 @@ def build_campaign_evaluator(
     if dataset_key not in DATASET_SPECS:
         raise ValueError(f"unknown dataset {dataset_key}; choose from {sorted(DATASET_SPECS)}")
     dspec = DATASET_SPECS[dataset_key]
-    epoch = load_epoch(REPO_ROOT / "configs", dspec["epoch"])
     full_proto = load_full_protocol(REPO_ROOT / dspec["protocol"])
     zones = ZoneDirs.under(private_dir / dspec["dir"] / "snapshots")
     full_snap_path = current_snapshot(zones.full)
+    research = read_snapshot(current_snapshot(zones.research), verify=False)
+    if research.manifest.parent_snapshot_id != full_snap_path.name:
+        raise ValueError("research and full snapshot pointers disagree")
+    if dspec["epoch"] == "snapshot":
+        metadata = read_snapshot(full_snap_path, verify=False).manifest.source_details
+        epoch = EpochConfig.model_validate(metadata["epoch_config"])
+    else:
+        epoch = load_epoch(REPO_ROOT / "configs", dspec["epoch"])
     camp_root = private_dir / "evo-campaigns" / campaign_id
+    default_library = private_dir / "promoted_library" / f"{dataset_key}.json"
     return IndependentEvaluator(
         full_snapshot_path=full_snap_path,
+        research_snapshot_id=research.snapshot_id,
         protocol=full_proto,
         epoch=epoch,
         outbox_dir=outbox_dir or (camp_root / "ipc" / "outbox"),
         feedback_dir=feedback_dir or (camp_root / "ipc" / "feedback"),
         owner_private_dir=owner_private_dir or (camp_root / "eval_owner_private"),
+        campaigns_root=campaigns_root or camp_root.parent,
+        w0_trial_ledger=w0_trial_ledger or (camp_root / "research" / "w0_trials.sqlite3"),
+        promoted_library=promoted_library,
+        default_promoted_library=default_library,
     )
 
 
@@ -495,7 +746,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--outbox-dir", type=Path, default=None)
     parser.add_argument("--feedback-dir", type=Path, default=None)
     parser.add_argument("--owner-private-dir", type=Path, default=None)
+    parser.add_argument(
+        "--promoted-library",
+        type=Path,
+        help="Owner JSON with protocol_id, protocol_version and factors mapping IDs to DSL.",
+    )
+    parser.add_argument(
+        "--w0-trial-ledger", type=Path, help="Read-only W0 trial source for this campaign."
+    )
+    parser.add_argument(
+        "--campaigns-root", type=Path, help="Include W0 and official trials from peer campaigns."
+    )
     mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
+        "--owner-unlock",
+        type=Path,
+        help="Evaluate one previously confirmed version with a bound owner-private record.",
+    )
     mode_group.add_argument("--once", action="store_true", help="Run one poll pass and exit.")
     mode_group.add_argument(
         "--daemon",
@@ -510,6 +777,9 @@ def main(argv: list[str] | None = None) -> int:
             private_dir=args.private.resolve(),
             dataset_key=args.dataset,
             campaign_id=args.campaign_id,
+            promoted_library=args.promoted_library,
+            w0_trial_ledger=args.w0_trial_ledger,
+            campaigns_root=args.campaigns_root,
             outbox_dir=args.outbox_dir.resolve() if args.outbox_dir else None,
             feedback_dir=args.feedback_dir.resolve() if args.feedback_dir else None,
             owner_private_dir=(
@@ -541,7 +811,14 @@ def main(argv: list[str] | None = None) -> int:
             outbox_dir=args.outbox_dir.resolve(),
             feedback_dir=args.feedback_dir.resolve(),
             owner_private_dir=args.owner_private_dir.resolve(),
+            promoted_library=args.promoted_library,
+            w0_trial_ledger=args.w0_trial_ledger,
+            campaigns_root=args.campaigns_root,
         )
+
+    if args.owner_unlock is not None:
+        evaluator.evaluate_owner_holdout(args.owner_unlock)
+        return 0
 
     if not args.daemon:
         reports = evaluator.poll_once()

@@ -12,18 +12,23 @@ import polars as pl
 import pytest
 import yaml
 from qfr_core.config import EpochConfig, WindowConfig
+from qfr_core.data.panel import INSTRUMENT
 from qfr_core.data.snapshot import open_research_snapshot
 from qfr_core.workbench import Workbench
 from qfr_eval.ingest.cn_etf import (
+    EtfAction,
     EtfIngestError,
+    EtfUniverseRule,
     IfindEtfConnector,
     RiceQuantEtfConnector,
     build_cn_etf_snapshots,
     fetch_public_eastmoney_etf_bars,
+    fetch_public_tencent_etf_bars,
     load_cached_etf_bundle,
     save_etf_bundle,
+    verify_total_returns,
 )
-from qfr_eval.ingest.subset import select_asof_csi300_subset
+from qfr_eval.ingest.subset import scheduled_csi300_membership, select_asof_csi300_subset
 
 
 def _trading_days(start: date, count: int) -> list[date]:
@@ -68,9 +73,16 @@ def test_public_eastmoney_etf_connector_and_split_factor_offline(tmp_path: Path)
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
     obs = fetch_public_eastmoney_etf_bars(
-        symbols, days[0], days[-1], client=client, pause_seconds=0
+        symbols,
+        days[0],
+        days[-1],
+        client=client,
+        pause_seconds=0,
+        actions={(sym, days[100]): EtfAction(units_after=2.0) for sym in symbols},
     )
     assert obs.height == len(days) * len(symbols)
+    assert obs["volume"][0] == pytest.approx(100000 * 100)
+    assert obs["vwap"][0] == pytest.approx(84000 / 10000000)
 
     cache_dir = tmp_path / "work" / "etf-raw-cache"
     save_etf_bundle(obs, cache_dir, "public_eastmoney", days[0], days[-1], symbols)
@@ -125,10 +137,143 @@ def test_ricequant_etf_connector_offline() -> None:
 
     fake_rq = SimpleNamespace(get_price=fake_get_price)
     conn = RiceQuantEtfConnector(rq_module=fake_rq)
-    df = conn.fetch(symbols, days[0], days[-1])
+    df = conn.fetch(
+        symbols,
+        days[0],
+        days[-1],
+        actions={(sym, days[5]): EtfAction(units_after=1.5) for sym in symbols},
+    )
     assert df.height == 20
     split_row = df.filter((pl.col("instrument") == "SH512880") & (pl.col("date") == days[6]))
     assert split_row["factor"].item() == pytest.approx(1.5)
+
+
+def test_tencent_rejects_additive_adjustments_and_links_dated_entitlements() -> None:
+    days = _trading_days(date(2024, 1, 2), 5)
+    closes = [1.0, 1.1, 1.0, 0.5, 0.55]
+    sym = "SH512880"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        adjusted = request.url.params["param"].endswith("hfq")
+        rows = []
+        for day, raw in zip(days, closes, strict=True):
+            value = raw + 0.1 if adjusted else raw
+            rows.append([day.isoformat(), value, value, value, value, 30.0])
+        key = "hfqday" if adjusted else "day"
+        return httpx.Response(200, json={"data": {sym.lower(): {key: rows}}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(EtfIngestError, match="invariant"):
+            fetch_public_tencent_etf_bars([sym], days[0], days[-1], client=client)
+        linked = fetch_public_tencent_etf_bars(
+            [sym],
+            days[0],
+            days[-1],
+            client=client,
+            actions={
+                (sym, days[2]): EtfAction(cash_cny=0.1),
+                (sym, days[3]): EtfAction(units_after=2),
+            },
+        )
+    # At the dividend and split the investor's entitlement offsets the raw drop.
+    assert linked["close"].to_list() == pytest.approx([1.0, 1.1, 1.1, 1.1, 1.21], rel=1e-12)
+    assert linked["volume"][0] == 3000
+    for i in (1, 4):
+        assert linked["close"][i] / linked["close"][i - 1] == pytest.approx(
+            closes[i] / closes[i - 1], rel=1e-12
+        )
+    with pytest.raises(EtfIngestError, match="invariant"):
+        verify_total_returns(linked.with_columns(pl.col("close") + 0.1))
+    with pytest.raises(EtfIngestError, match="lacks total-return evidence"):
+        verify_total_returns(linked.drop("source_close"))
+
+
+def test_versioned_etf_universe_requires_dated_catalog_and_prior_liquidity(tmp_path: Path) -> None:
+    days = _trading_days(date(2022, 1, 3), 350)
+    symbols = ["SH512800", "SH512801", "SH512802"]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sym_idx = int(request.url.params["secid"][-1])
+        klines = []
+        for t, day in enumerate(days):
+            lots = 10 if sym_idx != 1 or t >= 65 else 1
+            klines.append(f"{day.isoformat()},1,1,1,1,{lots},{lots * 100}")
+        return httpx.Response(200, json={"data": {"klines": klines}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        obs = fetch_public_eastmoney_etf_bars(symbols, days[0], days[-1], client=client)
+    cache = tmp_path / "cn_etf_e2/etf-raw-cache"
+    save_etf_bundle(obs, cache, "public_eastmoney", days[0], days[-1], symbols)
+    rule = EtfUniverseRule(fund_types=("industry",), lookback_sessions=3, minimum_average_units=800)
+    catalog = pl.DataFrame(
+        {
+            INSTRUMENT: symbols,
+            "fund_type": ["industry", "industry", "bond"],
+            "start": [days[0], days[60], days[0]],
+            "end": [days[62], None, None],
+        }
+    )
+    epoch = _epoch()
+    with pytest.raises(EtfIngestError, match="historical catalog"):
+        build_cn_etf_snapshots(tmp_path, epoch, dataset_id="cn_etf_e2")
+    with pytest.raises(EtfIngestError, match="frozen"):
+        build_cn_etf_snapshots(tmp_path / "cn_etf_e1", epoch)
+    build_args = dict(
+        dataset_id="cn_etf_e2", catalog=catalog, universe_rule=rule, warmup_calendar_days=50
+    )
+    unresolved = epoch.model_copy(
+        update={
+            "W3": WindowConfig(
+                start=epoch.W3.start, end=None, end_rule="last_full_month_before_epoch_activation"
+            )
+        }
+    )
+    with pytest.raises(EtfIngestError, match="resolve the epoch end"):
+        build_cn_etf_snapshots(tmp_path, unresolved, **build_args)
+    with pytest.raises(EtfIngestError, match="date coverage"):
+        build_cn_etf_snapshots(tmp_path, epoch, **(build_args | {"warmup_calendar_days": 100}))
+    built = build_cn_etf_snapshots(tmp_path, epoch, **build_args)
+    with pytest.raises(EtfIngestError, match="supplied dated action ledger"):
+        build_cn_etf_snapshots(
+            tmp_path, epoch, actions={(symbols[0], days[60]): EtfAction(cash_cny=1)}, **build_args
+        )
+    full = built.snapshots["full"]
+    assert full.manifest.source_details["epoch_config"] == epoch.model_dump(mode="json")
+    panel = full.panel()
+
+    def eligible_names(day: date) -> set[str]:
+        return set(panel.filter((pl.col("date") == day) & pl.col("in_industry_etf"))["instrument"])
+
+    assert eligible_names(days[61]) == {symbols[0]}
+    assert eligible_names(days[64]) == set()
+    assert eligible_names(days[66]) == set()
+    assert eligible_names(days[67]) == {symbols[1]}
+    returns = full.calendar()
+    assert returns.filter(pl.col("date") == days[67])["benchmark_ret"].item() is None
+    assert returns.filter(pl.col("date") == days[68])["benchmark_ret"].item() == 0.0
+    assert set(panel["instrument"]) == set(symbols[:2])
+    assert built.snapshots["research"].manifest.source_details == {}
+
+
+def test_csi_schedule_observes_exits_and_admits_entrants_at_rebalance() -> None:
+    days = _trading_days(date(2022, 1, 3), 10)
+    members = pl.DataFrame(
+        {
+            "instrument": ["SH600001", "SH600002"],
+            "universe": ["csi300", "csi300"],
+            "start": [days[0], days[4]],
+            "end": [days[2], days[-1]],
+        }
+    )
+    picked = scheduled_csi300_membership(
+        members, set(members["instrument"]), days, 1, 11, [days[6]]
+    )
+    assert picked.select("instrument", "start", "end").rows() == [
+        ("SH600001", days[0], days[2]),
+        ("SH600002", days[6], days[-1]),
+    ]
+    with pytest.raises(ValueError, match="missing historical"):
+        scheduled_csi300_membership(members, {"SH600002"}, days, 1, 11)
 
 
 def test_ifind_etf_connector_offline() -> None:

@@ -2,7 +2,7 @@
 
 Supports two operational modes sharing the exact same canonical SnapshotData contract:
 1. Default Test/Evolution Mode ('public'): Downloads free public Chinese ETF daily bars
-   (unadjusted + post-adjusted to compute exact cumulative split/dividend factor) ONCE,
+   with a dated action ledger or a validated constant-scale adjusted series ONCE,
    writes a SHA-256-pinned Parquet bundle to local cache, and builds full + research (W0)
    snapshots offline on every subsequent run with zero repeated downloads.
 2. Exit-Gate / Deployment Mode ('rqdata' or 'ifind'): Connects to RiceQuant RQData or
@@ -14,10 +14,11 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import re
 import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 import polars as pl
@@ -27,6 +28,7 @@ from qfr_core.data.panel import (
     DATE,
     ETF_RAW_CLOSE_RANGE,
     INSTRUMENT,
+    MEMBERSHIP_SCHEMA,
     build_panel,
     equal_weight_benchmark,
     sanity_checks,
@@ -75,6 +77,86 @@ class EtfIngestError(ValueError):
     """Failed to fetch, verify, or normalize Chinese ETF observations."""
 
 
+class EtfAction(BaseModel):
+    """Entitlements per unit held at the preceding close, effective on the keyed ex-date."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+    units_after: float = Field(default=1.0, gt=0)
+    cash_cny: float = Field(default=0.0, ge=0)
+
+
+type ActionLedger = dict[tuple[str, date], EtfAction]
+
+
+def verify_total_returns(frame: pl.DataFrame) -> None:
+    """Check consecutive close gross returns against independent raw closes and entitlements."""
+    required = {"source_close", "cash_cny", "units_after", "close", "factor"}
+    if missing := required.difference(frame.columns):
+        raise EtfIngestError(f"ETF bundle lacks total-return evidence: {sorted(missing)}")
+    ordered = frame.sort(INSTRUMENT, DATE)
+    if ordered.select(pl.struct(INSTRUMENT, DATE).is_duplicated().any()).item():
+        raise EtfIngestError("duplicate ETF adjustment observations")
+    raw, adj = pl.col("source_close"), pl.col("close")
+    units, cash, factor = pl.col("units_after"), pl.col("cash_cny"), pl.col("factor")
+    invalid = (
+        pl.any_horizontal([pl.col(key).is_null() | ~pl.col(key).is_finite() for key in required])
+        | (raw <= 0)
+        | (adj <= 0)
+        | (factor <= 0)
+        | (units <= 0)
+        | (cash < 0)
+    )
+    expected = (raw * units + cash) / raw.shift(1).over(INSTRUMENT)
+    actual = adj / adj.shift(1).over(INSTRUMENT)
+    if ordered.filter(
+        invalid
+        | ((actual - expected).abs() > 1e-10 * expected)
+        | ((adj - raw * factor).abs() > 1e-10 * adj)
+    ).height:
+        raise EtfIngestError(
+            "ETF adjusted returns violate the multiplicative total-return invariant"
+        )
+
+
+def _link_bars(
+    rows: list[dict[str, object]], actions: ActionLedger | None, *, trade_value: bool
+) -> pl.DataFrame:
+    """Raw OHLC in, split/dividend-reinvested OHLC out. Without actions require a stable scale."""
+    raw = pl.DataFrame(rows).sort(INSTRUMENT, DATE)
+    action_values = actions or {}
+    observed = list(raw.select(INSTRUMENT, DATE).iter_rows())
+    if action_values.keys() - set(observed):
+        raise EtfIngestError("an ex-date or symbol in the action ledger has no corresponding bar")
+    raw = raw.with_columns(
+        pl.Series(
+            "units_after",
+            [action_values[k].units_after if k in action_values else 1.0 for k in observed],
+        ),
+        pl.Series(
+            "cash_cny", [action_values[k].cash_cny if k in action_values else 0.0 for k in observed]
+        ),
+        pl.col("close").alias("source_close"),
+    )
+    if actions is None:
+        # A moving post/raw ratio is not evidence of an ex-date. Never infer actions from it.
+        raw = raw.with_columns((pl.col("post_close") / pl.col("source_close")).alias("factor"))
+    else:
+        # Reinvest cash at the ex-date close, expressed per original unit.
+        step = pl.col("units_after") + pl.col("cash_cny") / pl.col("source_close")
+        raw = raw.with_columns(step.cum_prod().over(INSTRUMENT).alias("factor"))
+    linked = raw.with_columns(
+        pl.col(name) * pl.col("factor") for name in ("open", "high", "low", "close")
+    )
+    verify_total_returns(linked)
+    if trade_value:
+        linked = linked.with_columns(
+            pl.when(pl.col("volume") > 0)
+            .then(pl.col("amount") / pl.col("volume") * pl.col("factor"))
+            .alias("vwap")
+        )
+    return linked.drop("post_close", strict=False)
+
+
 class EtfBundleManifest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     format: Literal["qfr-etf-bundle/1"] = "qfr-etf-bundle/1"
@@ -114,12 +196,9 @@ def fetch_public_eastmoney_etf_bars(
     *,
     client: httpx.Client | None = None,
     pause_seconds: float = 0.08,
+    actions: ActionLedger | None = None,
 ) -> pl.DataFrame:
-    """Fetch unadjusted (fqt=0) and post-adjusted (fqt=2) daily bars from EastMoney public API.
-
-    Computes exact cumulative split/dividend factor = close_post / close_raw and produces
-    canonical adjusted open, high, low, close, volume, amount, factor rows.
-    """
+    """Fetch raw EastMoney OHLC, trade value in CNY and volume in 100-unit lots."""
     own_client = client is None
     http = client or httpx.Client(
         timeout=30.0,
@@ -133,7 +212,7 @@ def fetch_public_eastmoney_etf_bars(
         for sym in symbols:
             secid = _to_eastmoney_secid(sym)
             by_mode: dict[int, dict[str, tuple[float, float, float, float, float, float]]] = {}
-            for fqt in (0, 2):
+            for fqt in (0, 2) if actions is None else (0,):
                 resp = http.get(
                     EASTMONEY_KLINE_URL,
                     params={
@@ -172,29 +251,22 @@ def fetch_public_eastmoney_etf_bars(
                 if pause_seconds > 0 and own_client:
                     time.sleep(pause_seconds)
 
-            raw_map, post_map = by_mode[0], by_mode[2]
-            for day_s in sorted(set(raw_map) & set(post_map)):
+            raw_map, post_map = by_mode[0], by_mode.get(2, {})
+            if actions is None and raw_map.keys() != post_map.keys():
+                raise EtfIngestError(f"EastMoney adjusted dates differ from raw dates for {sym}")
+            for day_s in sorted(raw_map):
                 ro, rh, rl, rc, rvol, ramt = raw_map[day_s]
-                po, ph, pl_p, pc, _, _ = post_map[day_s]
-                factor = pc / rc if rc > 0 else 1.0
-                if factor <= 0:
-                    factor = 1.0
-                # Enforce exact close_raw = close / factor consistency while preserving OHLC ratios.
-                adj_o = ro * factor if po <= 0 else po
-                adj_h = rh * factor if ph <= 0 else ph
-                adj_l = rl * factor if pl_p <= 0 else pl_p
-                adj_c = rc * factor
                 records.append(
                     {
                         "date": date.fromisoformat(day_s),
                         "instrument": sym,
-                        "open": adj_o,
-                        "high": max(adj_h, adj_o, adj_c),
-                        "low": min(adj_l, adj_o, adj_c),
-                        "close": adj_c,
-                        "volume": rvol,
+                        "open": ro,
+                        "high": rh,
+                        "low": rl,
+                        "close": rc,
+                        "post_close": post_map[day_s][3] if actions is None else None,
+                        "volume": rvol * 100.0,
                         "amount": ramt,
-                        "factor": factor,
                     }
                 )
     finally:
@@ -203,17 +275,19 @@ def fetch_public_eastmoney_etf_bars(
 
     if not records:
         raise EtfIngestError("no valid ETF daily records fetched")
-    return pl.DataFrame(records).sort(INSTRUMENT, DATE)
+    return _link_bars(records, actions, trade_value=True)
 
 
 class RiceQuantEtfConnector:
     """Exit-gate & deployment connector for Chinese ETFs via RiceQuant RQData."""
 
-    def __init__(self, license_key: str | None = None, rq_module=None) -> None:
+    def __init__(self, license_key: str | None = None, rq_module: Any = None) -> None:
         self.license_key = license_key
         self._rq = rq_module
 
-    def fetch(self, symbols: list[str], start: date, end: date) -> pl.DataFrame:
+    def fetch(
+        self, symbols: list[str], start: date, end: date, *, actions: ActionLedger | None = None
+    ) -> pl.DataFrame:
         rq = self._rq or importlib.import_module("rqdatac")
         if self._rq is None:
             if not self.license_key:
@@ -233,23 +307,33 @@ class RiceQuantEtfConnector:
             expect_df=True,
             market="cn",
         )
-        post_df = rq.get_price(
-            order_book_ids=order_ids,
-            start_date=start.isoformat(),
-            end_date=end.isoformat(),
-            frequency="1d",
-            fields=["close"],
-            adjust_type="post",
-            skip_suspended=False,
-            expect_df=True,
-            market="cn",
+        post_df = (
+            None
+            if actions is not None
+            else rq.get_price(
+                order_book_ids=order_ids,
+                start_date=start.isoformat(),
+                end_date=end.isoformat(),
+                frequency="1d",
+                fields=["close"],
+                adjust_type="post",
+                skip_suspended=False,
+                expect_df=True,
+                market="cn",
+            )
         )
-        if raw_df is None or raw_df.empty or post_df is None or post_df.empty:
+        if (
+            raw_df is None
+            or raw_df.empty
+            or (actions is None and (post_df is None or post_df.empty))
+        ):
             raise EtfIngestError("RQData returned empty ETF bar data")
         raw_records = raw_df.reset_index().to_dict(orient="records")
         post_lookup = {
             (r["order_book_id"], str(r["date"])[:10]): float(r["close"])
-            for r in post_df.reset_index().to_dict(orient="records")
+            for r in (
+                post_df.reset_index().to_dict(orient="records") if post_df is not None else []
+            )
             if r.get("close") is not None and float(r["close"]) > 0
         }
         rows: list[dict[str, object]] = []
@@ -260,25 +344,25 @@ class RiceQuantEtfConnector:
             if rc is None or not (float(rc) > 0):
                 continue
             rc_f = float(rc)
-            pc_f = post_lookup.get((oid, day_s), rc_f)
-            factor = pc_f / rc_f if pc_f > 0 else 1.0
+            if actions is None and (oid, day_s) not in post_lookup:
+                raise EtfIngestError(f"missing RQData adjusted close for {oid} on {day_s}")
             ro, rh, rl = float(r["open"]), float(r["high"]), float(r["low"])
             rows.append(
                 {
                     "date": date.fromisoformat(day_s),
                     "instrument": id_map[oid],
-                    "open": ro * factor,
-                    "high": max(rh, ro, rc_f) * factor,
-                    "low": min(rl, ro, rc_f) * factor,
-                    "close": rc_f * factor,
+                    "open": ro,
+                    "high": rh,
+                    "low": rl,
+                    "close": rc_f,
+                    "post_close": post_lookup.get((oid, day_s)),
                     "volume": float(r.get("volume") or 0.0),
                     "amount": float(r.get("total_turnover") or 0.0),
-                    "factor": factor,
                 }
             )
         if not rows:
             raise EtfIngestError("RQData ETF normalization produced zero valid rows")
-        return pl.DataFrame(rows).sort(INSTRUMENT, DATE)
+        return _link_bars(rows, actions, trade_value=True)
 
 
 class IfindEtfConnector:
@@ -313,7 +397,9 @@ class IfindEtfConnector:
             raise EtfIngestError(f"iFind token exchange failed: code={body.get('errorcode')}")
         return token
 
-    def fetch(self, symbols: list[str], start: date, end: date) -> pl.DataFrame:
+    def fetch(
+        self, symbols: list[str], start: date, end: date, *, actions: ActionLedger | None = None
+    ) -> pl.DataFrame:
         own = self._client is None
         http = self._client or httpx.Client(timeout=self.timeout_seconds, follow_redirects=False)
         try:
@@ -362,7 +448,7 @@ class IfindEtfConnector:
                 return out
 
             raw_tables = query_cps("no", "open,high,low,close,volume,amount")
-            post_tables = query_cps("3", "close")
+            post_tables = query_cps("3", "close") if actions is None else {}
             rows: list[dict[str, object]] = []
             for code, sym in code_map.items():
                 raw_days = raw_tables.get(code, {})
@@ -372,8 +458,9 @@ class IfindEtfConnector:
                     rc = entry.get("close", 0.0)
                     if rc <= 0:
                         continue
-                    pc = post_days.get(day_s, {}).get("close", rc)
-                    factor = pc / rc if pc > 0 else 1.0
+                    pc = post_days.get(day_s, {}).get("close")
+                    if actions is None and pc is None:
+                        raise EtfIngestError(f"missing iFind adjusted close for {sym} on {day_s}")
                     ro = entry.get("open", rc)
                     rh = entry.get("high", rc)
                     rl = entry.get("low", rc)
@@ -381,18 +468,18 @@ class IfindEtfConnector:
                         {
                             "date": date.fromisoformat(day_s),
                             "instrument": sym,
-                            "open": ro * factor,
-                            "high": max(rh, ro, rc) * factor,
-                            "low": min(rl, ro, rc) * factor,
-                            "close": rc * factor,
+                            "open": ro,
+                            "high": rh,
+                            "low": rl,
+                            "close": rc,
+                            "post_close": pc,
                             "volume": entry.get("volume", 0.0),
                             "amount": entry.get("amount", 0.0),
-                            "factor": factor,
                         }
                     )
             if not rows:
                 raise EtfIngestError("iFind ETF connector returned zero valid rows")
-            return pl.DataFrame(rows).sort(INSTRUMENT, DATE)
+            return _link_bars(rows, actions, trade_value=True)
         finally:
             if own:
                 http.close()
@@ -405,6 +492,7 @@ def fetch_public_tencent_etf_bars(
     *,
     client: httpx.Client | None = None,
     pause_seconds: float = 0.05,
+    actions: ActionLedger | None = None,
 ) -> pl.DataFrame:
     """Fetch unadjusted and post-adjusted (hfq) daily ETF bars from Tencent Finance global API."""
     own_client = client is None
@@ -428,17 +516,14 @@ def fetch_public_tencent_etf_bars(
             raw_map: dict[str, tuple[float, float, float, float, float]] = {}
             hfq_map: dict[str, tuple[float, float, float, float, float]] = {}
             for c_start, c_end in chunks:
-                for adj_flag, target_map in (("", raw_map), ("hfq", hfq_map)):
+                modes = (("", raw_map), ("hfq", hfq_map)) if actions is None else (("", raw_map),)
+                for adj_flag, target_map in modes:
                     param = f"{qsym},day,{c_start.isoformat()},{c_end.isoformat()},640,{adj_flag}"
                     resp = http.get(TENCENT_KLINE_URL, params={"param": param})
                     resp.raise_for_status()
                     body = resp.json()
                     sym_data = (body.get("data") or {}).get(qsym) or {}
-                    rows = (
-                        sym_data.get("hfqday") or sym_data.get("day") or []
-                        if adj_flag == "hfq"
-                        else sym_data.get("day") or []
-                    )
+                    rows = sym_data.get("hfqday" if adj_flag == "hfq" else "day") or []
                     for item in rows:
                         if len(item) < 6:
                             continue
@@ -457,28 +542,24 @@ def fetch_public_tencent_etf_bars(
 
             if not raw_map:
                 raise EtfIngestError(f"Tencent returned empty klines for {sym}")
+            if actions is None and raw_map.keys() != hfq_map.keys():
+                raise EtfIngestError(f"Tencent adjusted dates differ from raw dates for {sym}")
             for day_s in sorted(raw_map):
                 ro, rh, rl, rc, rvol_lots = raw_map[day_s]
-                po, ph, pl_p, pc, _ = hfq_map.get(day_s, (ro, rh, rl, rc, rvol_lots))
-                factor = pc / rc if rc > 0 and pc > 0 else 1.0
                 vol_shares = rvol_lots * 100.0
                 typical_raw = (rh + rl + rc) / 3.0
                 amt_cny = typical_raw * vol_shares
-                adj_o = po if po > 0 else ro * factor
-                adj_h = ph if ph > 0 else rh * factor
-                adj_l = pl_p if pl_p > 0 else rl * factor
-                adj_c = rc * factor
                 records.append(
                     {
                         "date": date.fromisoformat(day_s),
                         "instrument": sym,
-                        "open": adj_o,
-                        "high": max(adj_h, adj_o, adj_c),
-                        "low": min(adj_l, adj_o, adj_c),
-                        "close": adj_c,
+                        "open": ro,
+                        "high": rh,
+                        "low": rl,
+                        "close": rc,
+                        "post_close": hfq_map[day_s][3] if actions is None else None,
                         "volume": vol_shares,
                         "amount": amt_cny,
-                        "factor": factor,
                     }
                 )
     finally:
@@ -487,7 +568,7 @@ def fetch_public_tencent_etf_bars(
 
     if not records:
         raise EtfIngestError("no valid ETF daily records fetched from Tencent")
-    return pl.DataFrame(records).sort(INSTRUMENT, DATE)
+    return _link_bars(records, actions, trade_value=False)
 
 
 def save_etf_bundle(
@@ -540,13 +621,80 @@ def load_cached_etf_bundle(cache_dir: Path) -> tuple[pl.DataFrame, EtfBundleMani
     return frame, manifest
 
 
+class EtfUniverseRule(BaseModel):
+    """Test membership at each close using the historical catalog and a trailing volume window."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+    fund_types: tuple[str, ...] = Field(min_length=1)
+    lookback_sessions: int = Field(ge=1)
+    minimum_average_units: float = Field(gt=0)
+
+
+def etf_membership(
+    observations: pl.DataFrame, catalog: pl.DataFrame, rule: EtfUniverseRule
+) -> pl.DataFrame:
+    """Build inclusive PIT intervals. Catalog rows specify type and inclusive effective dates.
+
+    A missing bar on a market session contributes zero traded units. A newly listed fund
+    needs a complete trailing window within the effective catalog interval.
+    """
+    cal = observations.select(DATE).unique().sort(DATE).with_row_index("session")
+    intervals: list[tuple[str, str, date, date]] = []
+    for item in catalog.filter(pl.col("fund_type").is_in(rule.fund_types)).iter_rows(named=True):
+        sym = item[INSTRUMENT]
+        days = cal.filter(pl.col(DATE) >= item["start"])
+        if item["end"] is not None:
+            days = days.filter(pl.col(DATE) <= item["end"])
+        volume = observations.filter(pl.col(INSTRUMENT) == sym).select(DATE, "volume")
+        if volume.is_empty() and not days.is_empty():
+            raise EtfIngestError(f"no historical observations for catalog ETF {sym}")
+        eligible = (
+            days.join(volume, on=DATE, how="left")
+            .sort("session")
+            .with_columns(
+                pl.col("volume").fill_null(0.0).rolling_mean(rule.lookback_sessions).alias("mean")
+            )
+            .filter(pl.col("mean") >= rule.minimum_average_units)
+            .with_columns((pl.col("session").cast(pl.Int64) - pl.int_range(pl.len())).alias("run"))
+            .group_by("run")
+            .agg(pl.col(DATE).min().alias("first"), pl.col(DATE).max().alias("last"))
+        )
+        intervals.extend(
+            ("industry_etf", sym, first, last)
+            for first, last in eligible.select("first", "last").iter_rows()
+        )
+    return pl.DataFrame(intervals, orient="row", schema=MEMBERSHIP_SCHEMA).sort(INSTRUMENT, "start")
+
+
 def observations_to_snapshot_data(
     observations: pl.DataFrame,
     manifest_sha256: str,
     provider_label: str,
     symbols: list[str],
+    *,
+    dataset_id: str | None = None,
+    catalog: pl.DataFrame | None = None,
+    universe_rule: EtfUniverseRule | None = None,
+    catalog_sha256: str | None = None,
+    epoch: EpochConfig | None = None,
 ) -> tuple[SnapshotData, SnapshotSource]:
     """Convert normalized ETF observations into verified canonical SnapshotData + SnapshotSource."""
+    verify_total_returns(observations)
+    if catalog is not None:
+        # The cached catalog may cover a later listing or reclassification. Publish its bars
+        # only during an effective interval of a qualifying fund type.
+        assert universe_rule is not None
+        eligible_catalog = catalog.filter(pl.col("fund_type").is_in(universe_rule.fund_types))
+        observations = (
+            observations.join(eligible_catalog.select(INSTRUMENT, "start", "end"), on=INSTRUMENT)
+            .filter(
+                (pl.col(DATE) >= pl.col("start"))
+                & (pl.col("end").is_null() | (pl.col(DATE) <= pl.col("end")))
+            )
+            .drop("start", "end")
+        )
+        if observations.is_empty():
+            raise EtfIngestError("no ETF bars fall within the effective catalog intervals")
     calendar = observations.get_column(DATE).unique().sort().to_list()
     spans = observations.group_by(INSTRUMENT).agg(
         pl.col(DATE).min().alias("start"),
@@ -558,10 +706,22 @@ def observations_to_snapshot_data(
         "start",
         "end",
     ).sort("universe", INSTRUMENT, "start")
+    if universe_rule is not None and catalog is not None:
+        membership = etf_membership(observations, catalog, universe_rule)
 
     panel = build_panel(observations, calendar, membership)
     checks = sanity_checks(panel, raw_close_range=ETF_RAW_CLOSE_RANGE)
-    bench = equal_weight_benchmark(panel, "industry_etf")
+    if universe_rule is None:
+        bench = equal_weight_benchmark(panel, "industry_etf")
+    else:
+        # At close t the day's volume first becomes known. Its eligibility decision can
+        # contribute only to the next close-to-close benchmark return.
+        bench = equal_weight_benchmark(
+            panel.with_columns(
+                pl.col("in_industry_etf").shift(1).over(INSTRUMENT).fill_null(False)
+            ),
+            "industry_etf",
+        )
     cal_df = (
         pl.DataFrame({DATE: pl.Series(calendar, dtype=pl.Date)})
         .join(bench, on=DATE, how="left")
@@ -571,16 +731,26 @@ def observations_to_snapshot_data(
     data = SnapshotData(panel=panel, membership=membership, calendar=cal_df)
     source = SnapshotSource(
         source="cn_etf",
-        release_tag="stage_a_etf_v1",
+        release_tag=dataset_id or "etf_chain_linked",
         archive_sha256=manifest_sha256,
         source_details={
             "provider": provider_label,
+            "dataset_id": dataset_id,
+            "epoch_config": epoch.model_dump(mode="json") if epoch and dataset_id else None,
+            "catalog_sha256": catalog_sha256,
+            "universe_rule": universe_rule.model_dump(mode="json") if universe_rule else None,
             "universes": ["industry_etf"],
             "etf_count": len(symbols),
             "instruments": list[JsonValue](sorted(symbols)),
         },
         conventions={
-            "prices": "post-adjusted; close_raw = close / factor",
+            "prices": "multiplicative total returns; close_raw = close / factor",
+            "volume": "ETF units/session",
+            "trade_value": (
+                "typical-price proxy in CNY"
+                if provider_label == "public_tencent"
+                else "vendor trade value in CNY"
+            ),
             "raw_price_check": {
                 "share_in_0.05_5000_cny": checks["raw_close_share_in_range"],
                 "minimum": 0.99,
@@ -603,13 +773,58 @@ def build_cn_etf_snapshots(
     symbols: list[str] | None = None,
     warmup_calendar_days: int = 300,
     credentials: dict[str, str] | None = None,
+    dataset_id: str | None = None,
+    catalog: pl.DataFrame | None = None,
+    universe_rule: EtfUniverseRule | None = None,
+    actions: ActionLedger | None = None,
 ) -> BuildResult:
-    """Build or reuse full + research (W0) Chinese Industry ETF snapshots."""
+    """Build a new version with a dated catalog of all eligible ETF types, including closed funds.
+
+    Catalog columns: instrument, fund_type, start (inclusive), end (inclusive or null).
+    The supplied work directory is the target dataset or its parent. An explicit action
+    ledger must cover all entitlements for the requested symbols and dates.
+    """
+    start = epoch.W0.start - timedelta(days=warmup_calendar_days)
+    end = epoch.W3.end
+    if end is None:
+        raise EtfIngestError(
+            "resolve the epoch end against the trading calendar before an ETF build"
+        )
+    if work_dir.name == "cn_etf_e1" or dataset_id == "cn_etf_e1":
+        raise EtfIngestError("cn_etf_e1 is frozen; use a new ETF dataset ID")
+    if dataset_id is None and re.fullmatch(r"cn_etf_e\d+", work_dir.name):
+        dataset_id = work_dir.name
+    if dataset_id is not None:
+        if not re.fullmatch(r"cn_etf_e(?:[2-9]|[1-9]\d+)", dataset_id):
+            raise EtfIngestError("expected versioned ETF dataset ID such as cn_etf_e2")
+        if catalog is None or universe_rule is None or symbols is not None:
+            raise EtfIngestError(
+                "versioned ETF builds require a historical catalog and eligibility rule"
+            )
+        if work_dir.name != dataset_id:
+            work_dir = work_dir / dataset_id
+    if (catalog is None) != (universe_rule is None):
+        raise EtfIngestError("an ETF catalog and universe rule must be supplied together")
     zones = ZoneDirs.under(work_dir / "snapshots")
     cache_dir = work_dir / "etf-raw-cache"
     target_symbols = sorted(symbols or [code for code, _ in DEFAULT_INDUSTRY_ETFS])
-    start = epoch.W0.start - timedelta(days=warmup_calendar_days)
-    end = epoch.W3.end or date(2026, 10, 30)
+    if catalog is not None and universe_rule is not None:
+        catalog = catalog.select(INSTRUMENT, "fund_type", "start", "end").sort(INSTRUMENT, "start")
+        previous: dict[str, date] = {}
+        for sym, fund_type, first, last in catalog.iter_rows():
+            if not sym or not fund_type or first is None or (last is not None and last < first):
+                raise EtfIngestError("invalid effective interval in the ETF catalog")
+            if sym in previous and first <= previous[sym]:
+                raise EtfIngestError(f"overlapping ETF catalog intervals for {sym}")
+            previous[sym] = last or date.max
+        catalog = catalog.filter(
+            pl.col("fund_type").is_in(universe_rule.fund_types)
+            & (pl.col("start") <= end)
+            & ((pl.col("end") >= start) | pl.col("end").is_null())
+        )
+        target_symbols = sorted(set(catalog.get_column(INSTRUMENT).to_list()))
+        if not target_symbols:
+            raise EtfIngestError("ETF catalog contains no in-scope listings")
 
     if provider == "public_cache":
         observations, manifest = load_cached_etf_bundle(cache_dir)
@@ -622,7 +837,7 @@ def build_cn_etf_snapshots(
                     "cannot satisfy pinned provider 'public_tencent'"
                 )
         else:
-            obs = fetch_public_tencent_etf_bars(target_symbols, start, end)
+            obs = fetch_public_tencent_etf_bars(target_symbols, start, end, actions=actions)
             _, manifest = save_etf_bundle(
                 obs, cache_dir, "public_tencent", start, end, target_symbols
             )
@@ -636,18 +851,22 @@ def build_cn_etf_snapshots(
                     "cannot satisfy pinned provider 'public_eastmoney'"
                 )
         else:
-            obs = fetch_public_eastmoney_etf_bars(target_symbols, start, end)
+            obs = fetch_public_eastmoney_etf_bars(target_symbols, start, end, actions=actions)
             _, manifest = save_etf_bundle(
                 obs, cache_dir, "public_eastmoney", start, end, target_symbols
             )
             observations = obs
     elif provider == "rqdata":
         lic = (credentials or {}).get("license")
-        obs = RiceQuantEtfConnector(license_key=lic).fetch(target_symbols, start, end)
+        obs = RiceQuantEtfConnector(license_key=lic).fetch(
+            target_symbols, start, end, actions=actions
+        )
         _, manifest = save_etf_bundle(obs, cache_dir, "rqdata", start, end, target_symbols)
         observations = obs
     elif provider == "ifind":
-        obs = IfindEtfConnector(credentials or {}).fetch(target_symbols, start, end)
+        obs = IfindEtfConnector(credentials or {}).fetch(
+            target_symbols, start, end, actions=actions
+        )
         _, manifest = save_etf_bundle(obs, cache_dir, "ifind", start, end, target_symbols)
         observations = obs
     else:
@@ -660,15 +879,48 @@ def build_cn_etf_snapshots(
         raise EtfIngestError(
             f"ETF bundle start {manifest.start_date} is after W0.start {epoch.W0.start}"
         )
+    assert epoch.W0.end is not None
     if date.fromisoformat(manifest.end_date) < epoch.W0.end:
         raise EtfIngestError(f"ETF bundle end {manifest.end_date} precedes W0.end {epoch.W0.end}")
+    if dataset_id is not None and (
+        date.fromisoformat(manifest.start_date) > start
+        or date.fromisoformat(manifest.end_date) < end
+    ):
+        raise EtfIngestError("ETF bundle date coverage does not span the warmup and resolved epoch")
 
-    observations = observations.filter(
-        pl.col(INSTRUMENT).is_in(target_symbols) & (pl.col(DATE) >= start) & (pl.col(DATE) <= end)
-    )
+    verify_total_returns(observations)
+    observations = observations.filter(pl.col(INSTRUMENT).is_in(target_symbols))
+    if (
+        dataset_id is not None
+        and not observations.select(
+            (pl.col(DATE) <= epoch.W0.start).any() & (pl.col(DATE) >= end).any()
+        ).item()
+    ):
+        raise EtfIngestError("ETF observations do not span the resolved epoch")
+    observations = observations.filter((pl.col(DATE) >= start) & (pl.col(DATE) <= end))
     if observations.is_empty():
         raise EtfIngestError("no ETF observations match the requested symbols and epoch window")
+    if actions is not None:
+        expected = {k: v for k, v in actions.items() if v.units_after != 1.0 or v.cash_cny != 0.0}
+        actual = {
+            (sym, day): EtfAction(units_after=units, cash_cny=cash)
+            for sym, day, units, cash in observations.filter(
+                (pl.col("units_after") != 1.0) | (pl.col("cash_cny") != 0.0)
+            )
+            .select(INSTRUMENT, DATE, "units_after", "cash_cny")
+            .iter_rows()
+        }
+        if actual != expected:
+            raise EtfIngestError(
+                "cached ETF adjustments differ from the supplied dated action ledger"
+            )
 
+    bundle_sha = hashlib.sha256(
+        canonical_json(manifest.model_dump(mode="json")).encode()
+    ).hexdigest()
+    catalog_sha = (
+        hashlib.sha256(catalog.write_csv().encode()).hexdigest() if catalog is not None else None
+    )
     obs_min_date = observations.get_column(DATE).min()
     obs_max_date = observations.get_column(DATE).max()
     try:
@@ -677,7 +929,14 @@ def build_cn_etf_snapshots(
         rw = res_snap.manifest.research_window
         if (
             full_snap.manifest.source == "cn_etf"
+            and full_snap.manifest.archive_sha256 == bundle_sha
             and full_snap.manifest.source_details.get("provider") == manifest.provider
+            and full_snap.manifest.release_tag == (dataset_id or "etf_chain_linked")
+            and full_snap.manifest.source_details.get("epoch_config")
+            == (epoch.model_dump(mode="json") if dataset_id else None)
+            and full_snap.manifest.source_details.get("catalog_sha256") == catalog_sha
+            and full_snap.manifest.source_details.get("universe_rule")
+            == (universe_rule.model_dump(mode="json") if universe_rule else None)
             and full_snap.manifest.source_details.get("instruments") == target_symbols
             and res_snap.manifest.research_cutoff == epoch.W0.end
             and rw is not None
@@ -690,10 +949,15 @@ def build_cn_etf_snapshots(
     except Exception:
         pass
 
-    bundle_sha = hashlib.sha256(
-        canonical_json(manifest.model_dump(mode="json")).encode()
-    ).hexdigest()
     data, source = observations_to_snapshot_data(
-        observations, bundle_sha, manifest.provider, target_symbols
+        observations,
+        bundle_sha,
+        manifest.provider,
+        target_symbols,
+        dataset_id=dataset_id,
+        catalog=catalog,
+        universe_rule=universe_rule,
+        catalog_sha256=catalog_sha,
+        epoch=epoch,
     )
     return build_zones(zones, data, source, epoch, ["full", "research"])
