@@ -3,10 +3,14 @@
 import math
 from itertools import combinations
 from statistics import NormalDist
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from qfr_core.metrics.matrix import Array
+
+if TYPE_CHECKING:
+    from qfr_core.metrics.factor import FactorSeries
 
 EULER_GAMMA = 0.5772156649015329
 _NORMAL = NormalDist()
@@ -137,42 +141,94 @@ def pbo(returns: Array, blocks: int) -> tuple[float, list[float]]:
     return float(np.mean(np.array(logits) <= 0.0)), logits
 
 
-def nonoverlapping_net_returns(net_returns: Array, horizon: int) -> Array:
-    """One decision cohort with prior same-horizon turnover and an in-window exit.
+def nonoverlapping_cohort_slice(horizon: int) -> slice:
+    """Decision sessions with prior same-horizon turnover and an in-window exit.
 
     At t=horizon the prior cohort at t=0 exists. Execution is at t+1 and
     liquidation at t+1+h. Missing realizations inside this calendar remain NaN.
     """
     if horizon < 1:
         raise ValueError("horizon must be positive")
-    return net_returns[horizon : -(horizon + 1) : horizon]
+    return slice(horizon, -(horizon + 1), horizon)
+
+
+def nonoverlapping_net_returns(net_returns: Array, horizon: int) -> Array:
+    return net_returns[nonoverlapping_cohort_slice(horizon)]
+
+
+def confirmation_cohort(
+    development: "FactorSeries", confirmation: "FactorSeries", horizon: int
+) -> tuple[Array, list[str]]:
+    """Align decision dates with realized, non-overlapping returns within each window."""
+    stride = nonoverlapping_cohort_slice(horizon)
+    returns = np.concatenate((development.ls_net[stride], confirmation.ls_net[stride]))
+    dates = [
+        day.isoformat() for window in (development, confirmation) for day in window.dates[stride]
+    ]
+    return returns, dates
 
 
 def selection_statistics(
-    returns: Array, peers: list[Array], trials: int, blocks: int
+    returns: Array,
+    peers: list[Array],
+    trials: int,
+    blocks: int,
+    *,
+    fold_boundary: int | None = None,
 ) -> dict[str, float | int | str | None]:
     """Compare aligned, non-overlapping net return observations at one horizon.
 
     DSR uses the cumulative number of looks. The variance floor is the null
     sampling variance of a per-period Sharpe; empirical dispersion across
     eligible official trials can increase it. CSCV requires at least two
-    distinct strategies and two complete observations per temporal block.
+    distinct strategies and two complete observations per temporal block. Use
+    the largest even block count the common sample can support, capped at the
+    protocol target. Require at least four blocks (six symmetric partitions).
     """
     if trials < 1:
         raise ValueError("trial count must be positive")
+    if blocks < 4 or blocks % 2:
+        raise ValueError("the CSCV block target must be even and at least four")
     matrix = np.column_stack([*peers, returns])
     common = np.isfinite(matrix).all(axis=1)
+    common_count = int(common.sum())
+    effective_blocks = min(blocks, 2 * (common_count // 4))
+    observations = int(np.isfinite(returns).sum())
+    lag = newey_west_lag(observations, 1)
+    net = returns
+    if fold_boundary is not None:
+        if not 0 <= fold_boundary <= len(returns):
+            raise ValueError("fold boundary must lie within the return series")
+        # Both folds contribute to the pooled mean and observation count. The
+        # embargo breaks lag products across folds for the HAC standard error.
+        net = np.concatenate(
+            (returns[:fold_boundary], np.full(lag, np.nan), returns[fold_boundary:])
+        )
     report: dict[str, float | int | str | None] = {
         "complete_share": float(common.mean()) if common.size else 0.0,
         "trials": trials,
-        "observations": int(np.isfinite(returns).sum()),
+        "observations": observations,
+        "net_t_nw": newey_west_t(net, lag),
         "cohort_size": len(peers) + 1,
+        "common_observations": common_count,
+        "pbo_blocks_target": blocks,
+        "pbo_blocks_used": 0,
         "psr": None,
         "expected_max_sharpe": None,
         "dsr": None,
+        "dsr_status": "insufficient_returns" if observations < 3 else "undefined_moments",
         "pbo": None,
         "pbo_status": "insufficient_returns",
     }
+    if not peers:
+        report["pbo_status"] = "single_strategy"
+    elif effective_blocks >= 4:
+        report["pbo_blocks_used"] = effective_blocks
+        try:
+            report["pbo"] = pbo(matrix[common], effective_blocks)[0]
+            report["pbo_status"] = "estimated"
+        except ValueError:
+            report["pbo_status"] = "undefined_fold_sharpe"
     try:
         observed, skew, kurt, count = moments(returns)
     except ValueError:
@@ -193,15 +249,7 @@ def selection_statistics(
         report["dsr"] = (
             dsr(observed, count, skew, kurt, variance, trials) if trials > 1 else report["psr"]
         )
+        report["dsr_status"] = "estimated"
     except ValueError:
-        return report
-    if not peers:
-        report["pbo_status"] = "single_strategy"
-        return report
-    complete = matrix[common]
-    try:
-        report["pbo"] = pbo(complete, blocks)[0]
-        report["pbo_status"] = "estimated"
-    except ValueError:
-        pass
+        report["dsr_status"] = "undefined_psr"
     return report

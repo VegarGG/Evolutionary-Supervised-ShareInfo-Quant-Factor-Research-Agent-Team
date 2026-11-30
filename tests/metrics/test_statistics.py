@@ -12,6 +12,7 @@ from qfr_core.metrics.stats import (
     newey_west_t,
     pbo,
     psr,
+    selection_statistics,
 )
 from scipy import stats
 
@@ -62,6 +63,21 @@ def test_newey_west_matches_a_direct_computation():
     assert newey_west_lag(4, 1) == 1
     assert newey_west_lag(1000, 1) == math.floor(4 * 10 ** (2 / 9))
     assert newey_west_lag(1000, 20) == 20
+
+
+def test_confirmation_hac_excludes_lag_products_across_the_embargo():
+    returns = np.array([1.0, 2.0, 3.0, 5.0, 8.0, 13.0])
+    count = len(returns)
+    lag = newey_west_lag(count, 1)
+    first, second = np.split(returns - returns.mean(), [3])
+    score = sum(np.dot(fold, fold) for fold in (first, second))
+    for k in range(1, lag + 1):
+        within = sum(np.dot(fold[:-k], fold[k:]) for fold in (first, second))
+        score += 2 * (1 - k / (lag + 1)) * within
+    result = selection_statistics(returns, [], 72, 8, fold_boundary=3)
+    assert result["observations"] == count
+    assert result["net_t_nw"] == pytest.approx(returns.mean() * count / math.sqrt(score))
+    assert result["net_t_nw"] != pytest.approx(newey_west_t(returns, lag))
 
 
 def test_pbo_hand_fixture_with_four_blocks():

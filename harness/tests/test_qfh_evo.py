@@ -26,7 +26,7 @@ from qfh_evo.guard import MultiRouteGuardProxy, StageASpendLedger, load_evo_role
 from qfh_evo.protocol_card import build_public_protocol_card, load_full_protocol
 
 
-def _make_fixture_world(tmp_path: Path):
+def _make_fixture_world(tmp_path: Path, *, w0_days: int = 141):
     """Build deterministic full + research (W0) snapshots with a planted momentum signal."""
     import numpy as np
 
@@ -35,7 +35,8 @@ def _make_fixture_world(tmp_path: Path):
     cur = date(2022, 1, 3)
     from datetime import timedelta
 
-    while len(days) < 420:
+    extension = w0_days - 141
+    while len(days) < 420 + extension:
         if cur.weekday() < 5:
             days.append(cur)
         cur += timedelta(days=1)
@@ -43,10 +44,10 @@ def _make_fixture_world(tmp_path: Path):
     epoch = EpochConfig(
         epoch_id="evo_test_epoch",
         version="1",
-        W0=WindowConfig(start=days[60], end=days[200]),
-        W1=WindowConfig(start=days[215], end=days[290]),
-        W2=WindowConfig(start=days[305], end=days[360]),
-        W3=WindowConfig(start=days[375], end=days[415]),
+        W0=WindowConfig(start=days[60], end=days[200 + extension]),
+        W1=WindowConfig(start=days[215 + extension], end=days[290 + extension]),
+        W2=WindowConfig(start=days[305 + extension], end=days[360 + extension]),
+        W3=WindowConfig(start=days[375 + extension], end=days[415 + extension]),
         embargo_trading_days=10,
     )
 

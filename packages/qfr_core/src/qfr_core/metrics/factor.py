@@ -2,8 +2,10 @@
 research workbench so both compute exactly the same numbers.
 
 Membership and preprocessing use decision-day eligibility and finite factors. IC
-also requires an observed label. A missing held-name return makes its basket return
-unknown. Quantile ties are ordered by ascending instrument id.
+requires an observed label. Each basket keeps its equal-weight slots. A missing
+exit carries the entry mark, and a slot with no entry mark also earns zero.
+Both carry at par for turnover. A wholly unobserved cross-section stays missing.
+Quantile ties are ordered by ascending instrument id.
 """
 
 import math
@@ -276,20 +278,25 @@ def evaluate_factor(
     q_sample = np.isfinite(values) & q_evaluated[:, None]
     q_evaluated &= q_sample.any(axis=1)
     groups = _quantile_groups(values, q_sample, settings.quantiles)
+    # Carry each unavailable slot at par for P&L and the next sleeve rebalance.
+    # Keep a complete panel outage missing in the dated selection evidence.
+    observed = np.isfinite(y)
+    slot_returns = np.where(observed, y, 0.0)
+    slot_returns[~(q_sample & observed).any(axis=1)] = np.nan
     group_returns = np.full((len(dates), settings.quantiles), np.nan)
     for g in range(settings.quantiles):
         members = groups == g
         counts = members.sum(axis=1)
         with np.errstate(invalid="ignore", divide="ignore"):
-            group_returns[:, g] = np.where(members, y, 0.0).sum(axis=1) / counts
+            group_returns[:, g] = np.where(members, slot_returns, 0.0).sum(axis=1) / counts
         group_returns[counts == 0, g] = np.nan
     high, low = group_returns[:, -1], group_returns[:, 0]
     ls = sign * (high - low)
     top_group, bottom_group = (
         (settings.quantiles - 1, 0) if sign == 1 else (0, settings.quantiles - 1)
     )
-    top_turnover = _turnover(groups == top_group, y, primary)
-    bottom_turnover = _turnover(groups == bottom_group, y, primary)
+    top_turnover = _turnover(groups == top_group, slot_returns, primary)
+    bottom_turnover = _turnover(groups == bottom_group, slot_returns, primary)
     cost = settings.ls_cost_bps_per_side / 10_000.0
     ls_net = ls - 2.0 * cost * (top_turnover + bottom_turnover)
     benchmark = np.full(len(dates), np.nan)

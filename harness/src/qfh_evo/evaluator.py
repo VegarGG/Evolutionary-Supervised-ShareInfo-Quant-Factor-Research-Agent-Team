@@ -8,11 +8,13 @@ read-only W0 ledgers, official evaluations and pending outbox publications.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import importlib.metadata
 import json
 import re
 import sqlite3
+from bisect import bisect_left
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,6 +22,8 @@ from typing import Any
 
 import numpy as np
 import polars as pl
+from qfr_core import backtest as backtest_module
+from qfr_core import eligibility as eligibility_module
 from qfr_core.backtest import BacktestSettings, run_backtest
 from qfr_core.config import EpochConfig, WindowConfig, canonical_json
 from qfr_core.contracts import DiagnosticFlag, ReasonCode
@@ -28,16 +32,18 @@ from qfr_core.data.snapshot import read_snapshot
 from qfr_core.dsl import DslError, DslLimits, compile_expression
 from qfr_core.eligibility import Eligibility
 from qfr_core.metrics import factor as factor_module
+from qfr_core.metrics import matrix as matrix_module
 from qfr_core.metrics import stats as stats_module
 from qfr_core.metrics.factor import FactorMetrics, MetricSettings, evaluate_factor
 from qfr_core.metrics.matrix import Market
 from qfr_core.metrics.stats import (
-    newey_west_lag,
-    newey_west_t,
+    confirmation_cohort,
     nonoverlapping_net_returns,
     selection_statistics,
 )
 from qfr_core.operators import evaluate
+from qfr_core.operators import kernels as operator_kernels
+from qfr_core.operators import panel as operator_panel
 
 from qfh_evo.protocol_card import load_screening_config, validate_factor_fields
 
@@ -160,6 +166,43 @@ def compute_evaluator_code_version() -> str:
     return f"qfh-evo-evaluator/2/{qfr_ver}+{src_sha}"
 
 
+def compute_metric_kernel_version(
+    eligibility: Eligibility, metrics: MetricSettings, backtest: BacktestSettings
+) -> str:
+    """Identify the numerical implementation and effective settings used to create peer series."""
+    digest = hashlib.sha256()
+    for module in (
+        eligibility_module,
+        operator_kernels,
+        operator_panel,
+        matrix_module,
+        factor_module,
+        backtest_module,
+        stats_module,
+    ):
+        digest.update(hashlib.sha256(Path(module.__file__).read_bytes()).digest())
+    # Only the numerical adapter in this module affects peer comparability.
+    # ASTs ignore formatting and comments, including changes to source positions.
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    evaluator = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == "IndependentEvaluator"
+    )
+    scorer = next(
+        node
+        for node in evaluator.body
+        if isinstance(node, ast.FunctionDef) and node.name == "_evaluate_window"
+    )
+    for node in ast.walk(scorer):
+        if isinstance(node, ast.FunctionDef) and ast.get_docstring(node) is not None:
+            del node.body[0]
+    digest.update(ast.dump(scorer).encode())
+    settings = [model.model_dump(mode="json") for model in (eligibility, metrics, backtest)]
+    digest.update(canonical_json(settings).encode())
+    return f"qfh-evo-metric-kernel/1/{digest.hexdigest()}"
+
+
 class IndependentEvaluator:
     """Pull-only deterministic evaluator completely isolated from research agents."""
 
@@ -196,6 +239,9 @@ class IndependentEvaluator:
         self.limits = DslLimits.from_protocol(protocol["dsl"])
         self.metric_settings = MetricSettings.from_protocol(protocol)
         self.bt_settings = BacktestSettings.from_protocol(protocol, None, None)
+        self.metric_kernel_version = compute_metric_kernel_version(
+            self.eligibility, self.metric_settings, self.bt_settings
+        )
         self.research_snapshot_id = research_snapshot_id
         self.epoch_sha256 = hashlib.sha256(
             canonical_json(epoch.model_dump(mode="json")).encode()
@@ -318,7 +364,9 @@ class IndependentEvaluator:
         bt = run_backtest(sign * mat, market, window.start, window.end, self.bt_settings)
         return factor, bt.metrics
 
-    def _selection_evidence(self, manifest: dict, returns: np.ndarray) -> dict:
+    def _selection_evidence(
+        self, manifest: dict, returns: np.ndarray, cohort_dates: list[str]
+    ) -> dict:
         """Read owner-configured ledgers, counting W0 tuples per campaign and all official looks."""
         paths = {self.w0_trial_ledger} if self.w0_trial_ledger else set()
         official = {self.ledger_path}
@@ -334,23 +382,33 @@ class IndependentEvaluator:
         tuple_observed = False
         unidentified_w0 = False
         candidate = (manifest["ast_hash"], manifest["expected_sign"], manifest["horizon_days"])
+        active_w0 = (
+            self.w0_trial_ledger or self.owner_private_dir.parent / "research/w0_trials.sqlite3"
+        ).resolve()
         for path in sorted({p.resolve() for p in paths}):
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                columns = {r[1] for r in db.execute("PRAGMA table_info(w0_trial_ledger)")}
+                state = "state" if "state" in columns else "'completed'"
                 rows = db.execute(
                     "SELECT DISTINCT ast_hash, expected_sign, horizon_days, "
                     "CASE WHEN json_valid(result_json) THEN "
-                    "json_extract(result_json, '$.snapshot_id') END "
+                    "json_extract(result_json, '$.snapshot_id') END, "
+                    f"{state}, CASE WHEN json_valid(result_json) THEN json(result_json)='{{}}' "
+                    "ELSE coalesce(trim(result_json),'')='' END "
                     "FROM w0_trial_ledger"
                 ).fetchall()
             matched = {tuple(row[:3]) for row in rows if row[3] == manifest["research_snapshot_id"]}
-            if (
-                matched
-                or not any(row[3] for row in rows)
-                or (self.w0_trial_ledger and path == self.w0_trial_ledger.resolve())
-            ):
-                unidentified_w0 |= any(row[3] is None for row in rows)
-            if self.w0_trial_ledger is None or path == self.w0_trial_ledger.resolve():
+            if self.w0_trial_ledger is None or path == active_w0:
                 tuple_observed |= candidate in matched
+            if path == active_w0 or matched or not any(row[3] for row in rows):
+                for ast_hash, sign, horizon, snapshot_id, status, empty in rows:
+                    if snapshot_id is None:
+                        if status == "pending" and empty:
+                            # An interrupted legacy reservation is a look, but cannot
+                            # supply the evaluated candidate's own snapshot provenance.
+                            matched.add((ast_hash, sign, horizon))
+                        else:
+                            unidentified_w0 = True
             campaign_look_sum += len(matched)
             w0_tuples.update(matched)
 
@@ -358,6 +416,7 @@ class IndependentEvaluator:
         official_count = 1
         accounted = {(self.outbox_dir.resolve(), manifest["candidate_id"])}
         prior_protocol_looks = 0
+        prior_kernel_looks = 0
         peers = {}
         history_complete = tuple_observed and not unidentified_w0
         for path in sorted({p.resolve() for p in official}):
@@ -393,27 +452,30 @@ class IndependentEvaluator:
                 if doc.get("protocol_sha256") != self.protocol_sha256:
                     prior_protocol_looks += 1
                     continue  # Count the look but never pool incompatible protocols.
-                if doc.get("evaluator_code_version") != self.evaluator_code_version:
-                    history_complete = False  # The current protocol has an uncomparable peer.
+                if doc.get("metric_kernel_version") != self.metric_kernel_version:
+                    # Legacy and differently measured trials still contribute to DSR.
+                    prior_kernel_looks += 1
+                    continue
+                if doc.get("epoch_sha256") != self.epoch_sha256:
                     continue
                 spec = (ast_hash, doc["expected_sign"], doc["horizon_days"])
                 if spec == candidate or spec[2] != candidate[2]:
                     continue
-                window = doc["windows"].get("W1")
+                window = doc["windows"].get("W2")
                 if window is None:
-                    continue  # Rejected before numerical evaluation.
-                sample = np.asarray(window["net_return_sample"], dtype=float)
+                    continue  # The candidate never reached confirmation.
+                sample = np.asarray(window.get("net_return_sample"), dtype=float)
                 if (
                     sample.shape != returns.shape
-                    or window["factor"]["start"] != self.epoch.W1.start.isoformat()
-                    or window["factor"]["end"] != self.epoch.W1.end.isoformat()
+                    or window.get("cohort_dates") != cohort_dates
+                    or sample.shape != (len(cohort_dates),)
                 ):
                     history_complete = False
                     continue
                 peers[spec] = sample
         # Publication precedes evaluation, so simultaneous pollers can both account
-        # for the other look before either official result is committed. Only W1
-        # series from completed evaluations can enter the return-based CSCV cohort.
+        # for the other look before either official result is committed. Only
+        # completed, aligned confirmation series can enter the CSCV cohort.
         pending = 0
         for directory in sorted(outboxes):
             for entry in directory.glob("cand_*.json"):
@@ -445,16 +507,20 @@ class IndependentEvaluator:
                     history_complete = False
         gates = self.protocol["gates"]["acceptance"]
         stats = selection_statistics(
-            returns, list(peers.values()), w0_count + official_count + pending, gates["pbo_blocks"]
+            returns,
+            list(peers.values()),
+            w0_count + official_count + pending,
+            gates["pbo_blocks"],
+            fold_boundary=bisect_left(cohort_dates, self.epoch.W2.start.isoformat()),
         )
         stats.update(
             w0_trials=w0_count,
             w0_sum_across_campaigns=campaign_look_sum,
             prior_protocol_official_trials=prior_protocol_looks,
+            prior_kernel_official_trials=prior_kernel_looks,
             official_trials=official_count,
             pending_official_looks=pending,
             trial_history_complete=history_complete,
-            net_t_nw=newey_west_t(returns, newey_west_lag(int(np.isfinite(returns).sum()), 1)),
         )
         return stats
 
@@ -488,6 +554,7 @@ class IndependentEvaluator:
                 or bound["protocol_sha256"] != self.protocol_sha256
                 or bound["epoch_sha256"] != self.epoch_sha256
                 or bound["evaluator_code_version"] != self.evaluator_code_version
+                or bound.get("metric_kernel_version") != self.metric_kernel_version
             ):
                 raise ValueError(
                     "unlock does not match the active snapshot, protocol and evaluator"
@@ -523,9 +590,25 @@ class IndependentEvaluator:
 
         for cid, released_raw in seen_rows.items():
             feedback_file = self.feedback_dir / f"{cid}.json"
-            if not feedback_file.is_file() and released_raw:
-                self._atomic_write_bytes(feedback_file, (released_raw + "\n").encode("utf-8"))
-                processed.append(json.loads(released_raw))
+            if not released_raw and feedback_file.is_file():
+                # The original ledger schema had no stored release projection.
+                released_raw = feedback_file.read_text(encoding="utf-8")
+            if released_raw:
+                report = json.loads(released_raw)
+                if report["tier"] == "w2_pass":
+                    report["tier"] = "w1_pass"
+                if not str(report.get("evaluator_code_version", "")).startswith(
+                    "qfh-evo-evaluator/2/"
+                ):
+                    # Historical diagnostic flags mixed both windows.
+                    report["diagnostic_flags"] = []
+                public_json = canonical_json(report)
+                payload = (public_json + "\n").encode("utf-8")
+                if not feedback_file.is_file() or (
+                    public_json != released_raw and feedback_file.read_bytes() != payload
+                ):
+                    self._atomic_write_bytes(feedback_file, payload)
+                    processed.append(report)
 
         for manifest_file in sorted(self.outbox_dir.glob("cand_*.json")):
             manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
@@ -580,26 +663,35 @@ class IndependentEvaluator:
             )
             # Disjoint holding periods avoid counting overlapping labels as independent.
             sample = nonoverlapping_net_returns(w1.series.ls_net, horizon)
-            stats = self._selection_evidence(manifest, sample)
             owner_metrics["W1"] = {
                 "factor": m.model_dump(mode="json"),
                 "reference_strategy": bt.model_dump(mode="json"),
-                "selection_statistics": stats,
                 "net_return_sample": [float(x) if np.isfinite(x) else None for x in sample],
             }
-            if _w1_factor_gate(m, gates["w1_factor"], coverage_min) and _acceptance_gate(
-                stats,
-                gates["acceptance"],
-                m.library_correlation.max_abs,
-                m.library_correlation.vacuous,
-            ):
+            if _w1_factor_gate(m, gates["w1_factor"], coverage_min):
                 tier = "w1_pass"
                 w2, bt2 = self._evaluate_window(self.epoch.W2, expr, sign, horizon, library)
+                # Each window starts a fresh sleeve. Neither holdings nor exits
+                # cross the embargo. Peers must match these exact decision dates.
+                combined, dates = confirmation_cohort(w1.series, w2.series, horizon)
+                stats = self._selection_evidence(manifest, combined, dates)
                 owner_metrics["W2"] = {
                     "factor": w2.metrics.model_dump(mode="json"),
                     "reference_strategy": bt2.model_dump(mode="json"),
+                    "selection_statistics": stats,
+                    "cohort_dates": dates,
+                    "net_return_sample": [float(x) if np.isfinite(x) else None for x in combined],
                 }
-                if _w2_factor_gate(w2.metrics, gates["w2_factor"]):
+                # A promoted library must be comparable in both windows. Taking
+                # the worse maximum prevents cancellation between the windows.
+                correlations = [
+                    m.library_correlation.max_abs,
+                    w2.metrics.library_correlation.max_abs,
+                ]
+                worst = None if None in correlations else max(correlations)
+                if _w2_factor_gate(w2.metrics, gates["w2_factor"]) and _acceptance_gate(
+                    stats, gates["acceptance"], worst, not library
+                ):
                     tier = "w2_pass"
 
         owner_doc = {
@@ -616,6 +708,7 @@ class IndependentEvaluator:
             "protocol_sha256": self.protocol_sha256,
             "epoch_sha256": self.epoch_sha256,
             "evaluator_code_version": self.evaluator_code_version,
+            "metric_kernel_version": self.metric_kernel_version,
             "full_snapshot_id": self.snapshot.snapshot_id,
             "evaluated_at": now,
             "tier": tier,
@@ -639,7 +732,7 @@ class IndependentEvaluator:
             "evaluator_code_version": self.evaluator_code_version,
             "full_snapshot_id": self.snapshot.snapshot_id,
             "evaluated_at": now,
-            "tier": tier,
+            "tier": "w1_pass" if tier == "w2_pass" else tier,
             "reason_codes": reasons,
             "diagnostic_flags": flags,
         }

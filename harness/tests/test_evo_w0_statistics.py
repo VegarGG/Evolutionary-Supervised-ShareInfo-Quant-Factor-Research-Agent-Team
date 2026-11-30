@@ -81,6 +81,11 @@ def test_unsuccessful_attempt_remains_a_single_attributable_trial_on_retry(bench
     args = dict(worker_id="a", generation=1, expression=EXPR)
 
     def interrupted(*args, **kwargs):
+        # Read from a separate connection while the numerical evaluation is in flight.
+        with bench._db() as db:
+            state, raw = db.execute("SELECT state,result_json FROM w0_trial_ledger").fetchone()
+        assert state == "pending"
+        assert json.loads(raw)["snapshot_id"] == bench.wb.snapshot.snapshot_id
         raise RuntimeError("simulation interrupted")
 
     with monkeypatch.context() as patch:

@@ -12,8 +12,7 @@ from qfr_core.eligibility import Eligibility
 from qfr_core.metrics.factor import MetricSettings, evaluate_factor
 from qfr_core.metrics.matrix import Market, forward_label, zscore_rows
 from qfr_core.metrics.stats import (
-    newey_west_lag,
-    newey_west_t,
+    confirmation_cohort,
     nonoverlapping_net_returns,
     selection_statistics,
 )
@@ -34,19 +33,23 @@ def calibrate_gates(
     trial_count: int,
     cohort_size: int,
 ) -> dict:
-    """Compare a candidate to independent placebos on two disjoint W0 folds.
+    """Run a multi-candidate placebo search and a positive control on two W0 folds.
 
     Synthetic factors preserve the market's observed labels and eligibility. Planted
     loadings mix each day's standardized future returns into a persistent noise
     factor, solely as an explicitly nontradable positive control. Sampling power
-    refers to this effect and this panel. The first fold's labels end within it.
+    refers to this effect and this panel. Select the strongest development-pass
+    null by development net Sharpe, before inspecting confirmation. Only peers
+    that pass development enter CSCV, in registration order up to the cohort
+    cap. DSR counts every searched hypothesis. Insufficient multi-peer cohorts
+    are reported separately and never counted as multi-peer successes.
     """
     if (
         repetitions < 1
         or not 0 < signal_loading <= 1
         or not 0 <= persistence < 1
         or horizon not in protocol["label"]["horizons"]
-        or not 2 <= cohort_size <= trial_count
+        or not 4 <= cohort_size <= trial_count
     ):
         raise ValueError("invalid calibration parameters")
     if read_snapshot(research_snapshot, verify=False).manifest.zone != "research":
@@ -70,6 +73,12 @@ def calibrate_gates(
     acceptance = gates["acceptance"]
     rng = np.random.default_rng(seed)
     hits = {"placebo": 0, "planted": 0}
+    development_passes = {"placebo": 0, "planted": 0}
+    cohort_sizes: dict[str, list[int]] = {"placebo": [], "planted": []}
+    short_cohorts = {"placebo": 0, "planted": 0}
+    cohort_counts = [
+        len(nonoverlapping_net_returns(np.empty(end - start + 1), horizon)) for start, end in folds
+    ]
     labels = np.zeros(market.shape)
     for start, end in folds:
         section = slice(start, end + 1)
@@ -89,33 +98,67 @@ def calibrate_gates(
         start, end = fold
         return evaluate_factor(factor, market, market.dates[start], market.dates[end], 1, settings)
 
+    def development_pass(evaluation):
+        return _w1_factor_gate(
+            evaluation.metrics, gates["w1_factor"], protocol["screening"]["coverage_min"]
+        )
+
     for _ in range(repetitions):
+        # The positive control replaces a prespecified noise column. Its noise
+        # component is independent of the development winner selection.
         base = noise()
-        peers = [
-            nonoverlapping_net_returns(evaluate(noise(), folds[0]).series.ls_net, horizon)
-            for _ in range(cohort_size - 1)
-        ]
-        for name, factor in (
-            ("placebo", base),
-            ("planted", np.sqrt(1.0 - signal_loading**2) * base + signal_loading * labels),
-        ):
+        planted = np.sqrt(1.0 - signal_loading**2) * base + signal_loading * labels
+        finalists = {}
+        for i in range(trial_count):
+            factor = noise() if i else base
             first_eval = evaluate(factor, folds[0])
-            if not _w1_factor_gate(
-                first_eval.metrics, gates["w1_factor"], protocol["screening"]["coverage_min"]
-            ):
+            if development_pass(first_eval):
+                finalists[i] = (factor, first_eval)
+        winner = max(
+            finalists,
+            key=lambda i: (
+                finalists[i][1].metrics.ls_net_sharpe
+                if finalists[i][1].metrics.ls_net_sharpe is not None
+                else -np.inf
+            ),
+            default=None,
+        )
+        samples = {}
+        for name, replaced, candidate in (
+            ("placebo", winner, finalists.get(winner)),
+            ("planted", 0, (planted, evaluate(planted, folds[0]))),
+        ):
+            if candidate is None or not development_pass(candidate[1]):
                 continue
-            candidate_sample = nonoverlapping_net_returns(first_eval.series.ls_net, horizon)
+            development_passes[name] += 1
+            peer_ids = [i for i in finalists if i != replaced][: cohort_size - 1]
+            if len(peer_ids) < 3:
+                short_cohorts[name] += 1
+                continue
+            cohort_sizes[name].append(len(peer_ids) + 1)
+            for i in peer_ids:
+                if i not in samples:
+                    f, first_peer = finalists[i]
+                    samples[i], _ = confirmation_cohort(
+                        first_peer.series, evaluate(f, folds[1]).series, horizon
+                    )
+            factor, first_eval = candidate
+            second_eval = evaluate(factor, folds[1])
+            candidate_sample, _ = confirmation_cohort(
+                first_eval.series, second_eval.series, horizon
+            )
             stats = selection_statistics(
-                candidate_sample, peers, trial_count, acceptance["pbo_blocks"]
+                candidate_sample,
+                [samples[i] for i in peer_ids],
+                trial_count,
+                acceptance["pbo_blocks"],
+                fold_boundary=cohort_counts[0],
             )
             stats["trial_history_complete"] = True
-            stats["net_t_nw"] = newey_west_t(
-                candidate_sample, newey_west_lag(int(np.isfinite(candidate_sample).sum()), 1)
-            )
-            if _acceptance_gate(stats, acceptance, None, True):
-                hits[name] += int(
-                    _w2_factor_gate(evaluate(factor, folds[1]).metrics, gates["w2_factor"])
-                )
+            if _w2_factor_gate(second_eval.metrics, gates["w2_factor"]) and _acceptance_gate(
+                stats, acceptance, None, True
+            ):
+                hits[name] += 1
     return {
         "research_snapshot_id": snapshot.snapshot_id,
         "protocol_id": protocol["protocol_id"],
@@ -124,6 +167,11 @@ def calibrate_gates(
         "horizon_days": horizon,
         "trial_count": trial_count,
         "cohort_size": cohort_size,
+        "aligned_cohort_sizes": cohort_sizes,
+        "insufficient_peer_repetitions": short_cohorts,
+        "nonoverlapping_sessions_per_fold": cohort_counts,
+        "placebo_development_passes": development_passes["placebo"],
+        "planted_development_passes": development_passes["planted"],
         "signal_loading": signal_loading,
         "persistence": persistence,
         "folds": [(str(market.dates[start]), str(market.dates[end])) for start, end in folds],

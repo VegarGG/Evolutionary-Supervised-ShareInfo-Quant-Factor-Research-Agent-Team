@@ -16,6 +16,12 @@ expressions. The owner unlock file goes in the evaluator's `owner_unlocks/`
 directory and contains `action` set to `unlock_holdout`, the `candidate_id` and
 the ledger's `owner_evidence_sha256`. Ordinary polling ignores these files.
 
+W1 factor gates admit a candidate to confirmation. The owner’s confirmation
+record combines horizon-matched, non-overlapping cohorts from W1 and W2 for
+multiple-testing checks. Every cohort opens and closes in its own window.
+Research feedback reports the W1 result. The decision record describes the
+[cohort sizing and ledger compatibility rules](../docs/decisions.md#multi-horizon-confirmation-and-ledger-compatibility).
+
 Use `python -m qfh_evo.calibration --help` for the seeded W0-only placebo and
 planted-signal checks. The native offline smoke builds its own disposable panel.
 

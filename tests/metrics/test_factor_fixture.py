@@ -40,6 +40,7 @@ import numpy as np
 import pytest
 from qfr_core.metrics.factor import MetricSettings, _turnover, evaluate_factor
 from qfr_core.metrics.matrix import Market
+from qfr_core.metrics.stats import nonoverlapping_net_returns, selection_statistics
 
 DAYS = [date(2020, 1, 6) + timedelta(days=i) for i in range(6)]
 NAMES = ["A", "B", "C", "D", "E"]
@@ -171,13 +172,39 @@ def test_baskets_are_fixed_before_future_prices_become_known():
     base = market()
     base.close[2, -1] = np.nan  # E was held at t0. Its exit price is missing.
     result = evaluate_factor(F, base, DAYS[0], DAYS[-1], 1, SETTINGS)
-    # Do not promote D into the top basket or drop E's allocation silently.
-    assert np.isnan(result.series.quantile_returns[0, -1])
+    # E keeps the entire top slot at its entry mark. D stays in the next group.
+    assert result.series.quantile_returns[0, -1] == 0.0
     assert result.series.quantile_returns[0, -2] == pytest.approx(Y[0, -2])
-    assert np.isnan(result.series.ls[0])
-    # A missing mark on the previous holding prevents measuring the transition cost.
-    assert np.isnan(result.series.top_turnover[1])
+    assert result.series.ls[0] == pytest.approx(-Y[0, 0])
+    assert result.series.top_turnover[1] == 0.0
     assert result.series.top_turnover[3] == 1
+
+
+def test_missing_exit_preserves_slot_weight_net_return_and_cohort_completeness():
+    base = market()
+    base.close[:] = 100.0
+    base.close[3:] = [98.0, 96.0, 100.0, 108.0, 104.0]
+    base.close[3, -1] = np.nan  # t1's exit. The high basket holds D and E.
+    settings = SETTINGS.model_copy(update={"quantiles": 2})
+    result = evaluate_factor(F, base, DAYS[0], DAYS[-1], 1, settings)
+    # D returns 8%, E carries flat, and A/B/C average -2%.
+    np.testing.assert_allclose(result.series.quantile_returns[1], [-0.02, 0.04], atol=1e-14)
+    assert result.series.ls_net[1] == pytest.approx(0.06)
+    assert result.series.top_turnover[2] == pytest.approx(1.08 / 2.08 - 0.5)
+    sample = nonoverlapping_net_returns(result.series.ls_net, 1)
+    stats = selection_statistics(sample, [], 10, 8)
+    assert stats["observations"] == 3
+    assert stats["complete_share"] == 1.0
+    assert np.isnan(result.series.quantile_returns[-2:]).all()
+
+
+def test_wholly_unpriced_basket_date_remains_missing():
+    base = market()
+    base.close[3] = np.nan
+    result = evaluate_factor(F, base, DAYS[0], DAYS[-1], 1, SETTINGS)
+    assert np.isnan(result.series.quantile_returns[1]).all()
+    assert np.isnan(result.series.ls_net[1])
+    assert np.isnan(result.series.top_turnover[2])
 
 
 def test_staggered_turnover_computes_weight_drift_expansions_and_contractions():
