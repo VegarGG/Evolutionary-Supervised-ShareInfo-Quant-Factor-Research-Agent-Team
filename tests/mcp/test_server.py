@@ -132,6 +132,9 @@ def test_auth_limits_errors_and_audit_fail_closed(rig):
 def test_private_config_is_not_in_public_preview(rig):
     client, _, headers, _ = rig
     response = call(client, headers, "tools/call", {"name": "qfr.config.get", "arguments": {}})
+    card = response.json()["result"]["structuredContent"]["data"]["cards"]
+    assert set(card["protocol"]["gates"]) == {"w1_factor", "w1_strategy"}
+    assert "w2_factor" not in response.text and "w2_strategy" not in response.text
     assert "W3" not in json.dumps(response.json())
     assert "2010-01-04" not in response.text
     assert "holdout_factor" not in response.text

@@ -14,6 +14,8 @@
     "release_w3_metrics": false,
     "rounding": {
       "correlations": 0.05,
+      "fitness": 0.05,
+      "holding_days": 1,
       "ir": 0.02,
       "ladder_best": 0.01,
       "rankic": 0.005,
@@ -56,6 +58,68 @@
     "eligibility": {
       "cross_section_min": 30,
       "exclude_suspended": true,
+      "field_metadata": {
+        "adv20": {
+          "convention": "20-session mean of amount; log(adv20) is the size diagnostic, a liquidity proxy.",
+          "factor_eligible": true,
+          "provenance": "derived liquidity proxy",
+          "unit": "Qlib trade-value units/session"
+        },
+        "amount": {
+          "convention": "Daily traded value. In the reviewed CSI subset, 10 times amount divided by volume recovers adjusted vendor VWAP. The archive does not declare a CNY multiplier.",
+          "factor_eligible": true,
+          "provenance": "Qlib vendor trade value",
+          "unit": "Qlib trade-value units/session"
+        },
+        "close": {
+          "convention": "Since-listing adjusted close; divide by the source factor for CNY/share.",
+          "factor_eligible": true,
+          "provenance": "Qlib adjusted",
+          "unit": "listing-base price index"
+        },
+        "close_raw": {
+          "convention": "Adjusted close divided by the source factor.",
+          "factor_eligible": true,
+          "provenance": "derived",
+          "unit": "CNY/share"
+        },
+        "high": {
+          "convention": "Adjusted daily high.",
+          "factor_eligible": true,
+          "provenance": "Qlib adjusted",
+          "unit": "listing-base price index"
+        },
+        "low": {
+          "convention": "Adjusted daily low.",
+          "factor_eligible": true,
+          "provenance": "Qlib adjusted",
+          "unit": "listing-base price index"
+        },
+        "open": {
+          "convention": "Adjusted open on the same instrument-specific scale as close.",
+          "factor_eligible": true,
+          "provenance": "Qlib adjusted",
+          "unit": "listing-base price index"
+        },
+        "ret": {
+          "convention": "Adjusted close divided by the last traded adjusted close minus one.",
+          "factor_eligible": true,
+          "provenance": "derived",
+          "unit": "fraction"
+        },
+        "volume": {
+          "convention": "Raw vendor volume divided by the price-adjustment factor. The archive does not declare an absolute share multiplier.",
+          "factor_eligible": true,
+          "provenance": "Qlib vendor volume",
+          "unit": "Qlib adjusted volume units/session"
+        },
+        "vwap": {
+          "convention": "Positive source VWAP when available; otherwise mean of adjusted high, low and close.",
+          "factor_eligible": true,
+          "provenance": "Qlib vendor or proxy",
+          "unit": "listing-base price index"
+        }
+      },
       "listed_days_min": 60
     },
     "fingerprint": {
@@ -65,6 +129,7 @@
     },
     "gates": {
       "w1_factor": {
+        "horizon_top_net_excess_ir_min": 0.0,
         "ir_min": 0.12,
         "library_correlation_max": 0.7,
         "nw_t_min": 2.5,
@@ -79,15 +144,6 @@
         "nw_t_min": 2.5,
         "rankic_min": 0.02,
         "strategy_correlation_max": 0.8
-      },
-      "w2_factor": {
-        "ir_min": 0.08,
-        "ls_net_sharpe_min": 0.5,
-        "rankic_min": 0.015
-      },
-      "w2_strategy": {
-        "ir_min": 0.3,
-        "net_sharpe_min": 0.5
       }
     },
     "label": {
