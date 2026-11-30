@@ -344,16 +344,16 @@ def atomic_write_bytes(path: Path, data: bytes, *, mode: int = 0o640) -> None:
         try:
             os.unlink(tmp)
         except FileNotFoundError:
-            pass
+            pass  # The temp file was never created or is already renamed. The error is raised.
         raise
     try:
         dir_fd = os.open(path.parent, os.O_RDONLY)
     except OSError:
-        return
+        return  # Not every platform opens a directory. The rename itself is still atomic.
     try:
         os.fsync(dir_fd)
     except OSError:
-        pass
+        pass  # Some file systems refuse to sync a directory handle.
     finally:
         os.close(dir_fd)
 

@@ -840,7 +840,7 @@ class IndependentEvaluator:
         except FileNotFoundError:
             return "quarantine" if raw is not None else "vanished"
         except OSError:
-            pass
+            pass  # Not silent: the fallback below runs, and the caller logs where it ended.
         try:
             # Different filesystem or an entry that cannot be unlinked as a file: hide it in
             # place. Outbox readers skip dot-names.
