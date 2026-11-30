@@ -27,6 +27,10 @@ Research feedback reports the W1 result. The decision record describes the
 Use `python -m qfh_evo.calibration --help` for the seeded W0-only placebo and
 planted-signal checks. The native offline smoke builds its own disposable panel.
 
+The [post-merge validation report](../docs/harness/POST_MERGE_STAGE_A_VALIDATION_2026-11-30.md)
+records the paired live CLI and browser runs, W1 release checks, per-model
+charges and the limits of the comparison with November 27.
+
 ### Operating rules since 30 November 2026
 
 The [systems hardening record](../docs/decisions.md#2026-11-30--post-stage-a-systems-hardening)
@@ -38,8 +42,9 @@ For CLI and conversation testing, the existing shared ledger records calls and
 limits spend. `--sublimit-cny` selects the Stage A ceiling for a launch and
 defaults to `stage_a_budget.stage_a_sublimit_cny` in `configs/evo/roles.yaml`.
 Stage A usage accumulates across campaign IDs. All launches also share the
-200 CNY cumulative cap. Set the sublimit above existing Stage A exposure to
-leave room for the next worst-case reservation.
+cumulative ledger ceiling. The founding policy is 200 CNY. An owner-approved
+increase appends a revision through `Ledger.record_cumulative_ceiling`.
+Both ceilings must have room for the next worst-case reservation.
 
 The current `provider_admission` applies at preflight and again inside each
 reservation transaction. An empty provider list pauses dispatch. With no

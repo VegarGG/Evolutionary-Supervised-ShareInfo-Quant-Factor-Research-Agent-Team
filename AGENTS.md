@@ -55,7 +55,10 @@ QFR specifications. Preserve them and their evidence. Decision log: docs/decisio
   6. Systems rules since the 30 November hardening (`docs/decisions.md`,
      "Post-Stage-A systems hardening"; limits in `configs/evo/systems.yaml`).
      Live SDK and UI sessions use the existing `campaign/spend.sqlite3` to
-     record spend and enforce the 200 CNY cumulative cap. The Stage A sublimit
+     record spend and enforce the cumulative cap. The founding policy is
+     200 CNY. The [post-merge validation](docs/harness/POST_MERGE_STAGE_A_VALIDATION_2026-11-30.md)
+     required an owner-authorized append-only increase to 226 CNY with a
+     separate 109.078753 CNY cumulative Stage A limit for that round. The Stage A sublimit
      comes from `configs/evo/roles.yaml` or the explicit `--sublimit-cny`.
      Check the current `provider_admission` at launch and in the reservation
      transaction. A pause blocks dispatch. Preserve worst-case reservations,
