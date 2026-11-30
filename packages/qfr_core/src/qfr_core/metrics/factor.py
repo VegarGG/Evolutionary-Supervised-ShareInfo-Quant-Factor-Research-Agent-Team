@@ -1,11 +1,11 @@
 """Factor metrics for one window (PLAN Section 8.5), shared by the evaluator and the
 research workbench so both compute exactly the same numbers.
 
-Notation follows the plan. U(t) is the eligible set on day t with a finite factor and a
-finite label; dates with fewer than the protocol minimum are skipped. f(t) is the factor
-winsorized at the 1st and 99th percentiles and z-scored over U(t). s is the declared
-sign; quintile 5 holds the highest f. "The previous date" is the previous evaluated
-date in the window. Quantile ties are ordered by ascending instrument id.
+Membership and preprocessing use decision-day eligibility and finite factors. IC
+requires an observed label. Each basket keeps its equal-weight slots. A missing
+exit carries the entry mark, and a slot with no entry mark also earns zero.
+Both carry at par for turnover. A wholly unobserved cross-section stays missing.
+Quantile ties are ordered by ascending instrument id.
 """
 
 import math
@@ -41,8 +41,10 @@ class MetricSettings(BaseModel):
     winsor_upper: float = Field(gt=0.5, le=1)
     quantiles: int = Field(ge=2)
     horizons: tuple[int, ...]
-    primary_horizon: int
+    primary_horizon: int = Field(ge=1)
     ls_cost_bps_per_side: float = Field(ge=0)
+    buy_bps: float | None = Field(default=None, ge=0)
+    sell_bps: float | None = Field(default=None, ge=0)
 
     @classmethod
     def from_protocol(cls, protocol: dict[str, JsonValue]) -> Self:
@@ -59,6 +61,8 @@ class MetricSettings(BaseModel):
                 "horizons": tuple(label["horizons"]),
                 "primary_horizon": label["primary"],
                 "ls_cost_bps_per_side": costs["long_short_bps_per_side"],
+                "buy_bps": costs.get("buy_bps"),
+                "sell_bps": costs.get("sell_bps"),
             }
         )
 
@@ -89,7 +93,10 @@ class FactorMetrics(BaseModel):
     sign_consistency: int
     decay: dict[str, float | None]
     quantile_returns: list[float | None]
+    min_quantile_size: int = 0
+    top_net_excess_ir: float | None = None
     ls_gross_mean: float | None
+    ls_gross_on_net_dates: float | None = None
     ls_gross_sharpe: float | None
     ls_net_mean: float | None
     ls_net_sharpe: float | None
@@ -146,7 +153,7 @@ def _ratio(numerator: float | None, denominator: float | None) -> float | None:
     return numerator / denominator
 
 
-def sharpe(values: Array, periods: int = PERIODS_PER_YEAR) -> float | None:
+def sharpe(values: Array, periods: float = PERIODS_PER_YEAR) -> float | None:
     """Annualized mean / std (ddof 1) times sqrt(periods)."""
     ratio = _ratio(_mean(values), _std(values))
     return None if ratio is None else ratio * math.sqrt(periods)
@@ -156,13 +163,6 @@ def preprocess(factor: Array, sample: Mask, settings: MetricSettings) -> Array:
     """Winsorize then z-score each date over the sample cells."""
     x = np.where(sample, factor, np.nan)
     return zscore_rows(winsorize_rows(x, settings.winsor_lower, settings.winsor_upper))
-
-
-def _sample(factor: Array, label: Array, eligible: Mask, minimum: int) -> tuple[Mask, Mask]:
-    sample = eligible & np.isfinite(factor) & np.isfinite(label)
-    evaluated = sample.sum(axis=1) >= minimum
-    sample[~evaluated] = False
-    return sample, evaluated
 
 
 @dataclass(frozen=True)
@@ -188,15 +188,26 @@ def _quantile_groups(values: Array, sample: Mask, quantiles: int) -> NDArray[np.
     return groups
 
 
-def _turnover(held: Mask, evaluated: Mask) -> Array:
+def _turnover(held: Mask, period_return: Array, horizon: int) -> Array:
+    """One-way turnover per sleeve, using holdings marked at its execution close.
+
+    Each basket starts equally weighted. At the next rebalance of that sleeve,
+    its h-day returns are known and its weights have drifted. The first holding
+    interval and a missing prior portfolio mark leave transition cost unknown.
+    """
     out = np.full(held.shape[0], np.nan)
-    previous: int | None = None
-    for t in np.flatnonzero(evaluated):
-        if previous is not None:
-            size = int(held[t].sum())
-            if size:
-                out[t] = 1.0 - float((held[t] & held[previous]).sum()) / size
-        previous = int(t)
+    for t in range(horizon, len(out)):
+        previous, current = held[t - horizon], held[t]
+        if not previous.any() or not current.any():
+            continue
+        marks = 1.0 + period_return[t - horizon, previous]
+        if not np.isfinite(marks).all() or np.any(marks < 0) or not marks.sum() > 0:
+            continue
+        # For two unit-weight portfolios, half their L1 distance equals one
+        # minus the sum of the smaller weight in every retained name.
+        retained = current[previous]
+        overlap = np.minimum(marks[retained] / marks.sum(), 1.0 / current.sum()).sum()
+        out[t] = float(np.clip(1.0 - overlap, 0.0, 1.0))
     return out
 
 
@@ -244,42 +255,65 @@ def evaluate_factor(
     window = _Window(first, last, factor[rows], market.eligible[rows])
     minimum = market.minimum
 
-    def rank_ic_for(horizon: int) -> tuple[Array, Array, Mask, Mask, Array]:
-        label = window.label(market, horizon)
-        sample, evaluated = _sample(window.factor, label, window.eligible, minimum)
-        values = preprocess(window.factor, sample, settings)
-        y = np.where(sample, label, np.nan)
-        return row_spearman(values, y, minimum), values, sample, evaluated, y
-
     primary = settings.primary_horizon
-    rank_ic, values, sample, evaluated, y = rank_ic_for(primary)
+    sample = window.eligible & np.isfinite(window.factor)
+    decision_days = sample.sum(axis=1) >= minimum
+    sample &= decision_days[:, None]
+    values = preprocess(window.factor, sample, settings)
+    y = window.label(market, primary)
+    rank_ic = row_spearman(values, y, minimum)
+    evaluated = (np.isfinite(values) & np.isfinite(y)).sum(axis=1) >= minimum
     ic = row_pearson(values, y, minimum)
     decay: dict[str, float | None] = {}
     for horizon in settings.horizons:
-        daily = rank_ic if horizon == primary else rank_ic_for(horizon)[0]
+        daily = (
+            rank_ic
+            if horizon == primary
+            else row_spearman(values, window.label(market, horizon), minimum)
+        )
         decay[str(horizon)] = _mean(daily)
 
-    # Quantile portfolios always use the one-day label.
-    label_1 = window.label(market, 1)
-    q_sample, q_evaluated = _sample(window.factor, label_1, window.eligible, minimum)
-    q_values = preprocess(window.factor, q_sample, settings)
-    groups = _quantile_groups(q_values, q_sample, settings.quantiles)
+    # Exclude structurally censored window-end dates using only the calendar.
+    q_evaluated = decision_days & (np.arange(len(dates)) + 1 + primary < len(dates))
+    q_sample = np.isfinite(values) & q_evaluated[:, None]
+    q_evaluated &= q_sample.any(axis=1)
+    groups = _quantile_groups(values, q_sample, settings.quantiles)
+    # Carry each unavailable slot at par for P&L and the next sleeve rebalance.
+    # Keep a complete panel outage missing in the dated selection evidence.
+    observed = np.isfinite(y)
+    slot_returns = np.where(observed, y, 0.0)
+    slot_returns[~(q_sample & observed).any(axis=1)] = np.nan
     group_returns = np.full((len(dates), settings.quantiles), np.nan)
     for g in range(settings.quantiles):
         members = groups == g
         counts = members.sum(axis=1)
         with np.errstate(invalid="ignore", divide="ignore"):
-            group_returns[:, g] = np.where(members, label_1, 0.0).sum(axis=1) / counts
+            group_returns[:, g] = np.where(members, slot_returns, 0.0).sum(axis=1) / counts
         group_returns[counts == 0, g] = np.nan
     high, low = group_returns[:, -1], group_returns[:, 0]
     ls = sign * (high - low)
     top_group, bottom_group = (
         (settings.quantiles - 1, 0) if sign == 1 else (0, settings.quantiles - 1)
     )
-    top_turnover = _turnover(groups == top_group, q_evaluated)
-    bottom_turnover = _turnover(groups == bottom_group, q_evaluated)
+    top_turnover = _turnover(groups == top_group, slot_returns, primary)
+    bottom_turnover = _turnover(groups == bottom_group, slot_returns, primary)
     cost = settings.ls_cost_bps_per_side / 10_000.0
     ls_net = ls - 2.0 * cost * (top_turnover + bottom_turnover)
+    benchmark = np.full(len(dates), np.nan)
+    if len(dates) >= primary + 2:
+        # benchmark_ret[d] is the return ending on d. Buy at t+1, exit at t+1+h.
+        held_returns = np.lib.stride_tricks.sliding_window_view(
+            market.benchmark_ret[rows][2:], primary
+        )
+        benchmark[: len(held_returns)] = (1.0 + held_returns).prod(axis=1) - 1.0
+    # The long-only basket uses protocol buy/sell fees, including asymmetric taxes.
+    buy_bps = settings.buy_bps if settings.buy_bps is not None else settings.ls_cost_bps_per_side
+    sell_bps = settings.sell_bps if settings.sell_bps is not None else settings.ls_cost_bps_per_side
+    active = (
+        group_returns[:, top_group] - (buy_bps + sell_bps) / 10_000.0 * top_turnover - benchmark
+    )
+    periods = PERIODS_PER_YEAR / primary
+    basket_sizes = q_sample.sum(axis=1) // settings.quantiles
 
     group_means = [_mean(group_returns[:, g]) for g in range(settings.quantiles)]
     monotonicity: float | None = None
@@ -322,10 +356,13 @@ def evaluate_factor(
         sign_consistency=int(sign * np.sign(rankic_mean)) if rankic_mean is not None else 0,
         decay=decay,
         quantile_returns=group_means,
+        min_quantile_size=int(basket_sizes[q_evaluated].min()) if q_evaluated.any() else 0,
+        top_net_excess_ir=sharpe(active, periods),
         ls_gross_mean=_mean(ls),
-        ls_gross_sharpe=sharpe(ls),
+        ls_gross_on_net_dates=_mean(np.where(np.isfinite(ls_net), ls, np.nan)),
+        ls_gross_sharpe=sharpe(ls, periods),
         ls_net_mean=_mean(ls_net),
-        ls_net_sharpe=sharpe(ls_net),
+        ls_net_sharpe=sharpe(ls_net, periods),
         top_turnover=_mean(top_turnover),
         bottom_turnover=_mean(bottom_turnover),
         monotonicity=monotonicity,
@@ -355,6 +392,6 @@ def rank_ic_series(
     first, last = market.window(start, end)
     rows = slice(first, last + 1)
     label = forward_label(market.close, settings.primary_horizon, last)[rows]
-    sample, _ = _sample(factor[rows], label, market.eligible[rows], market.minimum)
+    sample = market.eligible[rows] & np.isfinite(factor[rows])
     values = preprocess(factor[rows], sample, settings)
     return row_spearman(values, np.where(sample, label, np.nan), market.minimum)

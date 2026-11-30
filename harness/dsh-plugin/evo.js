@@ -12,6 +12,11 @@ export const Config = Schema.object({
   relayURL: Schema.string().required(),
   relayCredential: Schema.string().required(),
   allowedModels: Schema.array(Schema.string()).required(),
+  orchestratorTemperature: Schema.number().required(),
+  workerTemperature: Schema.number().required(),
+  criticTemperature: Schema.number().required(),
+  workerDirective: Schema.string().required(),
+  criticDirective: Schema.string().required(),
   workerProviderId: Schema.string().default('zai-coding-cn'),
   workerModel: Schema.string().default('glm-5.3-flash'),
   workerEffort: Schema.string().default('low'),
@@ -54,6 +59,17 @@ export async function apply(ctx, config) {
     maxTokens: Math.max(config.workerMaxTokens, config.criticMaxTokens, 16384),
   })
 
+  // SDK 0.2.2rc2 resolves generation controls through this hook for roots and children.
+  const childTemperatures = new Map()
+  ctx.on('agent/request', async ({ agent }, next) => {
+    const proposal = await next()
+    const temperature = ctx.subagents.rootOf(agent) === agent
+      ? config.orchestratorTemperature
+      : childTemperatures.get(agent.session.id)
+    if (!Number.isFinite(temperature)) throw new Error('Missing role temperature')
+    return { ...proposal, temperature }
+  })
+
   const output = {
     schema: { type: 'json' },
     render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
@@ -85,7 +101,7 @@ export async function apply(ctx, config) {
     name: 'validate_dsl',
     description: 'Free, unlimited check of a qfr-dsl/1 expression (syntax, AST complexity, no-lookahead prefix test, coverage, and 40-date fingerprint duplicate check). Does NOT consume W0 evaluation quota.',
     parameters: {
-      expression: { type: 'string', required: true, description: 'qfr-dsl/1 formula, e.g. Rank(-Pct($close, 5))' },
+      expression: { type: 'string', required: true, description: 'qfr-dsl/1 expression using eligible fields from archive_status' },
       expected_sign: { type: 'integer', enum: [1, -1], required: true, description: '1 if higher score predicts higher return, -1 if lower' },
       horizon_days: { type: 'integer', enum: [1, 5, 10, 20], description: 'Forward return horizon in trading days (default 5)' },
     },
@@ -94,12 +110,13 @@ export async function apply(ctx, config) {
 
   register({
     name: 'evaluate_w0_bounded',
-    description: 'Factor Worker tool: run protocol-locked W0 factor & backtest diagnostics (quota-capped at 6 unique evaluations per worker). Returns coarsened RankIC, sub-period consistency, turnover/Sharpe bands, DiagnosticFlags, and parent mutation deltas.',
+    description: 'Run protocol-locked W0 diagnostics. Distinct expression, sign and horizon tuples consume quota. Returns coarsened signal, fold consistency, execution and parent deltas.',
     parameters: {
       expression: { type: 'string', required: true, description: 'qfr-dsl/1 formula' },
       expected_sign: { type: 'integer', enum: [1, -1], required: true },
       horizon_days: { type: 'integer', enum: [1, 5, 10, 20], description: 'Default 5' },
-      parent_id: { type: 'string', description: 'Optional parent candidate_id (e.g. cand_0001) when mutating/repairing' },
+      parent_id: { type: 'string', description: 'Single parent for a mutation or repair' },
+      parent_ids: { type: 'array', items: { type: 'string' }, description: 'Declare both parent IDs for a crossover' },
     },
     isConcurrencySafe: () => false,
     execute: (args, exec) => rpc('evaluate_w0_bounded', args, exec),
@@ -217,9 +234,8 @@ export async function apply(ctx, config) {
       const model = isCritic ? config.criticModel : config.workerModel
       const reasoningEffort = isCritic ? config.criticEffort : config.workerEffort
       const maxTokens = isCritic ? config.criticMaxTokens : config.workerMaxTokens
-      const roleDirective = isCritic
-        ? 'ROLE: CRITIC. Filter pending candidates in shareinfo_frontier.pending_critic_candidates for parsimony and economic plausibility BEFORE Independent W1/W2 evaluation. Reject bloated (>16 nodes without clear gain), implausible, SIGN_MISMATCH, high-turnover (>0.65), or near-zero RankIC (<0.010) candidates. APPROVE parsimonious, economically coherent candidates with signed_rankic_mean >= 0.012, turnover <= 0.55, and w0_fitness >= 0.05 (even when 20-30 instrument subset NW t-stats are modest) so the Independent W1/W2 Evaluator can test out-of-sample survival. Call submit_critic_review for each pending candidate with concrete mutation suggestions, then reply briefly.'
-        : 'ROLE: FACTOR_WORKER. Propose or mutate qfr-dsl/1 formulas ($open, $high, $low, $close, $vwap, $volume, $amount, $ret, $adv20). First check syntax/lookahead/dedup with validate_dsl (free), then evaluate promising expressions with evaluate_w0_bounded (max 6). Smooth high-turnover signals with EMA/Mean/WMA/TsZ and test horizons 5, 10, or 20 to maximize signed_rankic_mean per unit turnover. Submit 1-2 best non-duplicate candidates via submit_candidate (and optional dead-end takeaways via record_dead_end), then reply briefly.'
+      const roleDirective = isCritic ? config.criticDirective : config.workerDirective
+      const temperature = isCritic ? config.criticTemperature : config.workerTemperature
 
       let task = null
       if (ctx.agentTeams?.isEnabled(exec.agent)) {
@@ -252,6 +268,7 @@ export async function apply(ctx, config) {
 
       let activation
       try {
+        childTemperatures.set(admitted.child_id, temperature)
         activation = await ctx.subagents.startActivation({
           provider: 'spawn',
           parent: exec.agent,
@@ -266,6 +283,7 @@ export async function apply(ctx, config) {
             provider,
             model,
             maxTokens,
+            temperature,
             ...(reasoningEffort ? { reasoningEffort } : {}),
           },
         })
@@ -292,6 +310,7 @@ export async function apply(ctx, config) {
           summary: result.output,
         }
       } finally {
+        childTemperatures.delete(admitted.child_id)
         await activation?.dispose()
       }
     },

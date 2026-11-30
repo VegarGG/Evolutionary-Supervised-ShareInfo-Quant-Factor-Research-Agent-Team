@@ -26,9 +26,7 @@ public = {
         "fingerprint",
     )
 }
-public["gates"] = {
-    key: protocol["gates"][key] for key in ("w1_factor", "w1_strategy", "w2_factor", "w2_strategy")
-}
+public["gates"] = {key: protocol["gates"][key] for key in ("w1_factor", "w1_strategy")}
 (root / "public_cards.json").write_text(
     json.dumps({"protocol": public, "policy": policy}, indent=2, sort_keys=True) + "\n"
 )

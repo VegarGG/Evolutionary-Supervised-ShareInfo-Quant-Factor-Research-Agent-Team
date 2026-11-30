@@ -1,0 +1,35 @@
+# Predeclared W0 scoring and diagnostic parameters, shared across candidates/horizons.
+precritic:
+  # W1 development floors for RankIC, IR, coverage and turnover also apply on W0.
+  nw_t_min: 2.0
+  fold_positive_share_min: 0.75
+  horizon_top_net_excess_ir_min: 0.0
+  fitness_min: 0.05
+  turnover_max: 0.55
+frontier:
+  signed_rank_similarity_min: 0.75
+  min_common_instruments: 4
+  min_common_date_share: 0.5
+  mutation_target_limit: 6
+diagnostic_flags:
+  monotonicity_min: 0.50
+  min_quantile_size: 8
+  min_years: 2
+  decay_initial_rankic_min: 0.01
+  decay_fraction_min: 0.25
+  drawdown_max: 0.30
+fitness:
+  folds: 4
+  fold_min_observations: 10
+  fold_min_nonoverlapping_labels: 2
+  nw_t_scale: 3.0
+  nw_t_weight: 0.50
+  fold_weight: 0.25
+  net_sharpe_scale: 2.0
+  net_sharpe_weight: 0.25
+  daily_turnover_weight: 0.45
+  daily_cost_bps_weight: 0.025
+  correlation_free: 0.55
+  correlation_weight: 0.80
+  complexity_free: 8
+  complexity_weight: 0.012

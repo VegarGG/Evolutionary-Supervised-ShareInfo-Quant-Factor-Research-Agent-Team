@@ -9,7 +9,10 @@ protocol-locked Bounded `W0` Workbench (`validate_dsl` + `evaluate_w0_bounded`),
 MAP-Elites ShareInfo Evolutionary Archive, heterogeneous multi-model routing
 (`GLM-5.4` Orchestrator/Critic + `GLM-5.3-Flash` or `deepseek-flash` Factor
 Workers, with `deepseek-v4-pro` / `deepseek-flash` profiles built in), and an
-independent pull-only `W1/W2/W3` evaluator releasing enum verdicts only.
+independent evaluator. Routine polling admits confirmation after a development pass.
+A separate owner action unlocks the final holdout for a confirmed candidate. Research
+tools expose W1 development feedback. The [November 30 decision record](docs/decisions.md#2026-11-30--post-stage-a-quantitative-remediation)
+describes the revised W0 screen, trial accounting and requirements for new datasets.
 
 See the [Stage A Final Campaign Report & Production-Readiness Gap Analysis](docs/harness/STAGE_A_FINAL_REPORT_2026-11-27.md)
 (and earlier [Stage A Architecture Report](docs/harness/STAGE_A_EVOLUTION_2026-11-26.md))

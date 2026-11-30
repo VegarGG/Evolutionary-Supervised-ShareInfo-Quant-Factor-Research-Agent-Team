@@ -1119,3 +1119,90 @@ released-report matching. Evidence: `docs/harness/TYPED_EVIDENCE_2026-11-17.md`.
 ## 2026-11-26 — Formula descriptions and owner pause
 
 Bind the displayed formula and its prose to the selected executable inspection. The native GLM 5.4 profile requires an explicit Zhipu effort mapping. The owner paused all paid admissions after the Flash arms consumed 1,283,905 tokens. Keep the original ledger, both historical reservations, partial adaptive evidence and both unstarted 5.4 arms. The shared empty provider allowlist rejects new requests while allowing in-flight settlement. [Trial and shutdown record](harness/FORMULA_MATRIX_2026-11-26.md)
+
+## 2026-11-30 — Post-Stage-A quantitative remediation
+
+Routine evaluation stops after the first failed gate. Research agents receive W1
+development flags. A separate owner action binds holdout access to the digest of
+an already confirmed candidate. Historical reports with inseparable development
+and confirmation flags supply no flags to new model sessions.
+
+The W0 search budget counts each canonical expression, sign and horizon combination.
+The default campaign ceiling is 72, equivalent to three generation quotas of 24.
+Before Critic review, the host applies the development signal and coverage floors,
+a signed Newey–West t floor of 2, a 75% positive-fold minimum, a 0.55 turnover
+ceiling, a nonnegative horizon-matched net excess IR and a fitness floor of 0.05.
+These settings are prospective. Rank fingerprints use expected sign when assigning
+behavioral niches. The owner can supply a persistent promoted library and audit
+selection statistics against the ledger of search and official evaluations.
+
+Future ETF builds require dated eligibility evidence and multiplicative price
+adjustment evidence. New stock subsets sample the contemporaneous index on
+scheduled selection dates. A new dataset records its epoch in the full snapshot.
+The historical ETF results inherit the price-adjustment defect on dividend payers.
+Synthetic controls and the mock native smoke exercise the new implementation.
+Gate power on actual market data and the choice of a fresh confirmatory epoch remain
+open for Stage B.
+
+In the seeded ETF test panel, the placebo passed 0 of 100 replicates. Planted
+loadings of 0.20 and 0.40 passed 26 and 95 of 100. Both settings used seed 409,
+a one-session horizon, noise persistence 0.9, 20 cumulative trials and a
+10-strategy cohort. The calibration split W0 into two disjoint date ranges.
+The loadings describe the synthetic control and have no direct market IC interpretation.
+
+### Multi-horizon confirmation and ledger compatibility
+
+W1 admission uses the development factor gates. An admitted candidate receives
+the same research-visible W1 status and flags regardless of its confirmation
+outcome. Owner confirmation requires the W2 factor gates and the multiple-testing
+checks. Each window contributes its own sequence of non-overlapping holding
+periods, each with an in-window entry, exit and prior cohort for turnover. No
+return crosses the embargo. The Newey–West test uses both windows for the mean
+and keeps lagged return pairs within their respective windows. For two windows
+of 196 sessions each, a 20-session factor contributes eight returns per window
+and sixteen in total.
+
+CSCV uses the largest even block count up to the protocol target that gives
+each block at least two common observations. With peers it requires at least
+four blocks, permitting six complementary train/test assignments. Eight common
+returns can support four blocks and sixteen can support eight. The owner record
+distinguishes insufficient observations from an undefined fold Sharpe and
+records the common observation count and effective block count. DSR accounts
+for cumulative trials, including looks that cannot supply a comparable series.
+
+The evaluator records a wrapper version for audit and a separate version of
+the numerical kernel for peer comparisons. Peers must share the snapshot,
+protocol, metric kernel, epoch, holding horizon and dated cohort grid. Older
+official looks count toward deflation even when their kernel is unknown. W0
+reservations bind the research snapshot when the quota is consumed. A legacy
+empty pending reservation in the active ledger still counts as a search try.
+
+Decision-time quantile baskets retain every selected slot at its original
+weight. A missing exit carries the entry mark through the holding period. A
+slot without an entry mark also earns zero. Both slots carry at par for the
+next turnover calculation. A two-slot basket with one 8% return and one
+unavailable exit earns 4% before costs. A wholly unpriced cross-section stays
+missing. IC uses observed labels.
+
+The follow-up calibration used the synthetic ETF research fixture from
+`_make_fixture_world(tmp_path, w0_days=392)` and the industry ETF protocol.
+At each horizon it split W0 into two 196-session folds and ran 100 repetitions
+with seed 409, noise persistence 0.997 and planted loading 0.35. Each null run
+searched 72 noise factors and chose the one with the highest net Sharpe among
+those that passed the development gates on the first W0 fold. The paired
+positive control replaced a prespecified
+noise factor with one carrying the planted signal. Both arms used up to nine
+other development-qualified peers in registration order. Every confirmation
+had at least seven peers. Both arms charged 72 trials for DSR.
+
+| Holding horizon (sessions) | Cohorts per fold | Null winners confirmed / 100 | Planted controls admitted at development / 100 | Planted controls confirmed / 100 |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 193 | 7 | 100 | 99 |
+| 5 | 37 | 4 | 98 | 78 |
+| 10 | 18 | 4 | 97 | 65 |
+| 20 | 8 | 4 | 90 | 41 |
+
+The 20-session control reached confirmation in 41 of 100 searches with these
+settings. The one-session null passed in 7 of 100, so these results do not
+establish a 5% search-level false-positive bound. Power on a fresh market epoch
+remains unmeasured.

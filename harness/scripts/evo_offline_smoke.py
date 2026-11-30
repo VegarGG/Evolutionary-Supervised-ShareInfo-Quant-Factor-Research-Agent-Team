@@ -2,7 +2,7 @@
 
 Exercises the exact production DSH 0.2.2rc2 binary, Cordis YAML patch, heterogeneous routing
 (glm-5.4 Orchestrator/Critic + glm-5.3-flash Factor Workers), Agent Teams board, Bounded W0
-Workbench, ShareInfo Archive, and Independent W1/W2/W3 Evaluator using mocked SSE responses.
+Workbench, ShareInfo Archive, and independent evaluator using synthetic data and mocked SSE.
 """
 
 from __future__ import annotations
@@ -16,16 +16,25 @@ import tempfile
 from pathlib import Path
 
 import httpx
+import numpy as np
+import polars as pl
+from qfr_core.data.panel import build_panel, equal_weight_benchmark, sanity_checks
+from qfr_core.data.snapshot import SnapshotData, SnapshotSource, ZoneDirs
+from qfr_eval.ingest.config import load_epoch
+from qfr_eval.ingest.zones import build_zones
 
 from qfh.budget import BudgetPolicy, Ledger
+from qfh_evo.guard import load_evo_roles_config
 from qfh_evo.runner import run_evolution_campaign
 
 
 class ScriptedHeteroLLM:
     """Simulates GLM-5.4 (Orchestrator + Critic) and Flash Workers across GLM & DeepSeek."""
 
-    def __init__(self, expected_worker_model: str = "glm-5.3-flash") -> None:
-        self.expected_worker_model = expected_worker_model
+    def __init__(self, roles: dict) -> None:
+        self.roles = roles
+        self.expected_worker_model = roles["factor_worker"]["model"]
+        self.roles_seen: set[str] = set()
         self.models_seen: set[str] = set()
 
     def handler(self, request: httpx.Request) -> httpx.Response:
@@ -72,6 +81,17 @@ class ScriptedHeteroLLM:
         n_tool_turns = len(tool_result_texts)
 
         if "ROLE: CRITIC." in full_text:
+            role = "critic"
+        elif "ROLE: FACTOR_WORKER." in full_text:
+            role = "factor_worker"
+        else:
+            role = "orchestrator"
+        assert body.get("temperature") == self.roles[role]["temperature"], (
+            f"{role} request had temperature {body.get('temperature')!r}"
+        )
+        self.roles_seen.add(role)
+
+        if role == "critic":
             assert model == "glm-5.4", f"Expected critic on glm-5.4, got {model}"
             if n_tool_turns == 0:
                 return self._respond(is_anthropic, model, tool_call=("archive_status", {}))
@@ -96,12 +116,16 @@ class ScriptedHeteroLLM:
                     )
             return self._respond(is_anthropic, model, text="Critic review completed.")
 
-        if "ROLE: FACTOR_WORKER." in full_text:
+        if role == "factor_worker":
             assert model == self.expected_worker_model, (
                 f"Expected factor_worker on {self.expected_worker_model}, got {model}"
             )
             is_gen2_worker = '"generation": 2' in full_text
-            expr = "Rank(EMA(-Pct($close, 5), 5))" if is_gen2_worker else "Rank(-Pct($close, 5))"
+            expr = (
+                "Rank($volume) + Rank(($high - $low) / $close)"
+                if is_gen2_worker
+                else "Rank($volume)"
+            )
             if n_tool_turns == 0:
                 return self._respond(
                     is_anthropic,
@@ -124,13 +148,13 @@ class ScriptedHeteroLLM:
                     "economic_family": "mean_reversion",
                     "variation_op": "llm_mutation" if is_gen2_worker else "explore",
                     "parent_ids": ["cand_0001"] if is_gen2_worker else [],
-                    "hypothesis": "5-day A-share short-term reversal from liquidity provision.",
-                    "mechanism": "Overreaction over 5 days reverts over the subsequent week.",
-                    "falsification": "Strong macro trend breakouts.",
+                    "hypothesis": "The smoke fixture plants persistent cross-sectional drift.",
+                    "mechanism": "Synthetic volume and range encode independent drift components.",
+                    "falsification": "Independent returns remove the synthetic signal.",
                 }
                 if is_gen2_worker:
                     sub_args["change_summary"] = (
-                        "Wrapped 5-day return with EMA(..., 5) to reduce turnover."
+                        "Include the independently planted range component."
                     )
                 return self._respond(is_anthropic, model, tool_call=("submit_candidate", sub_args))
             return self._respond(is_anthropic, model, text="Submitted verified candidate.")
@@ -377,13 +401,69 @@ def _subprocess_env(repo: Path) -> dict[str, str]:
     return {**os.environ, "PYTHONPATH": os.pathsep.join(py_paths)}
 
 
+def _build_smoke_dataset(private_dir: Path, repo: Path) -> None:
+    """Create a disposable stock panel with two distinct persistent planted components."""
+    epoch = load_epoch(repo / "configs", "stage_a_2022_2026")
+    dates = pl.date_range(
+        epoch.W0.start.replace(year=epoch.W0.start.year - 1),
+        epoch.W2.end,
+        interval="1d",
+        eager=True,
+    )
+    dates = dates.filter(dates.dt.weekday() <= 5)
+    symbols = [f"SH600{i:03d}" for i in range(30)]
+    rng = np.random.default_rng(116)
+    state = np.zeros((2, len(symbols)))
+    close = np.full(len(symbols), 10.0)
+    days = []
+    for day in dates:
+        close *= np.exp(0.002 * state.sum(axis=0) + rng.normal(0, 0.005, len(symbols)))
+        state = 0.965 * state + rng.normal(0, 0.26, state.shape)
+        volume = np.exp(9 + state[0])
+        spread = 0.004 * np.exp(state[1])
+        days.append(
+            pl.DataFrame(
+                {
+                    "instrument": symbols,
+                    "date": day,
+                    "open": close.copy(),
+                    "close": close.copy(),
+                    "high": close * (1 + spread),
+                    "low": close / (1 + spread),
+                    "volume": volume,
+                    "amount": volume * close,
+                    "factor": 1.0,
+                }
+            )
+        )
+    membership = pl.DataFrame(
+        {
+            "universe": "csi300",
+            "instrument": symbols,
+            "start": dates[0],
+            "end": dates[-1],
+        }
+    )
+    panel = build_panel(pl.concat(days), dates, membership)
+    data = SnapshotData(panel, membership, equal_weight_benchmark(panel, "csi300"))
+    source = SnapshotSource(
+        "synthetic", None, None, {"fixture": "native_smoke"}, {}, sanity_checks(panel)
+    )
+    build_zones(
+        ZoneDirs.under(private_dir / "datasets/csi300_s1/snapshots"),
+        data,
+        source,
+        epoch,
+        ["full", "research"],
+    )
+
+
 def main() -> None:
     repo = Path(__file__).resolve().parents[2]
-    real_private = repo / ".qfh-private"
+    profiles = load_evo_roles_config(repo / "configs/evo/roles.yaml")["profiles"]
     tmp_dir = Path(tempfile.mkdtemp(prefix="qfh-evo-smoke-"))
     try:
-        # Symlink pre-built datasets into isolated smoke dir; never touch real campaign spend DB!
-        (tmp_dir / "datasets").symlink_to(real_private / "datasets")
+        _build_smoke_dataset(tmp_dir, repo)
         policy = BudgetPolicy(
             total_micro_cny=200_000_000,
             carry_micro_cny=0,
@@ -404,7 +484,7 @@ def main() -> None:
             ("glm_hetero", "glm-5.3-flash", "offline-smoke-glm"),
             ("deepseek_glm_hybrid", "deepseek-flash", "offline-smoke-hybrid"),
         ):
-            scripted = ScriptedHeteroLLM(expected_worker_model=worker_model)
+            scripted = ScriptedHeteroLLM(profiles[profile_name]["roles"])
             eval_proc = subprocess.Popen(
                 [
                     sys.executable,
@@ -447,7 +527,12 @@ def main() -> None:
             if (
                 scripted.models_seen != expected_models
                 or summary["final_frontier"]["total_candidates"] != 2
-                or sum(summary["final_frontier"]["tier_counts"].values()) != 2
+                or scripted.roles_seen != {"orchestrator", "factor_worker", "critic"}
+                or sum(
+                    summary["final_frontier"]["tier_counts"][tier]
+                    for tier in ("w2_pass", "w1_pass", "rejected")
+                )
+                != 2
             ):
                 diag = json.dumps(
                     {

@@ -12,6 +12,7 @@ from qfr_core.metrics.stats import (
     newey_west_t,
     pbo,
     psr,
+    selection_statistics,
 )
 from scipy import stats
 
@@ -64,6 +65,21 @@ def test_newey_west_matches_a_direct_computation():
     assert newey_west_lag(1000, 20) == 20
 
 
+def test_confirmation_hac_excludes_lag_products_across_the_embargo():
+    returns = np.array([1.0, 2.0, 3.0, 5.0, 8.0, 13.0])
+    count = len(returns)
+    lag = newey_west_lag(count, 1)
+    first, second = np.split(returns - returns.mean(), [3])
+    score = sum(np.dot(fold, fold) for fold in (first, second))
+    for k in range(1, lag + 1):
+        within = sum(np.dot(fold[:-k], fold[k:]) for fold in (first, second))
+        score += 2 * (1 - k / (lag + 1)) * within
+    result = selection_statistics(returns, [], 72, 8, fold_boundary=3)
+    assert result["observations"] == count
+    assert result["net_t_nw"] == pytest.approx(returns.mean() * count / math.sqrt(score))
+    assert result["net_t_nw"] != pytest.approx(newey_west_t(returns, lag))
+
+
 def test_pbo_hand_fixture_with_four_blocks():
     """T = 8 returns in S = 4 blocks of 2 rows, N = 2 versions.
 
@@ -101,3 +117,12 @@ def test_pbo_rejects_bad_shapes():
         pbo(np.zeros((10, 3)), blocks=3)
     with pytest.raises(ValueError):
         pbo(np.zeros((6, 3)), blocks=4)
+
+
+def test_newey_west_preserves_calendar_gaps_and_caps_bandwidth():
+    sparse = np.array([1.0, np.nan, 2.0, np.nan, 4.0])
+    observed = sparse[np.isfinite(sparse)]
+    # Every lag-one covariance contribution is zero on this calendar.
+    expected = observed.mean() / (observed.std(ddof=0) / math.sqrt(3))
+    assert newey_west_t(sparse, 1) == pytest.approx(expected)
+    assert newey_west_t(sparse, 12) == pytest.approx(newey_west_t(sparse, 4))

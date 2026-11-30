@@ -3,10 +3,14 @@
 import math
 from itertools import combinations
 from statistics import NormalDist
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from qfr_core.metrics.matrix import Array
+
+if TYPE_CHECKING:
+    from qfr_core.metrics.factor import FactorSeries
 
 EULER_GAMMA = 0.5772156649015329
 _NORMAL = NormalDist()
@@ -19,13 +23,18 @@ def newey_west_lag(observations: int, horizon: int) -> int:
 
 def newey_west_t(series: Array, lag: int) -> float | None:
     """Mean divided by its Newey-West standard error with Bartlett weights."""
-    x = series[np.isfinite(series)]
+    finite = np.isfinite(series)
+    x = series[finite]
     count = x.size
     if count < 2:
         return None
-    dev = x - x.mean()
+    # Missing dates contribute no score. Keeping them on the calendar preserves
+    # the actual separation of the observed date pairs in each autocovariance.
+    dev = np.zeros_like(series, dtype=np.float64)
+    dev[finite] = x - x.mean()
     variance = float(dev @ dev) / count
-    for k in range(1, min(lag, count - 1) + 1):
+    lag = min(lag, len(series) - 1)
+    for k in range(1, lag + 1):
         weight = 1.0 - k / (lag + 1.0)
         variance += 2.0 * weight * float(dev[k:] @ dev[:-k]) / count
     if not variance > 0:
@@ -122,12 +131,125 @@ def pbo(returns: Array, blocks: int) -> tuple[float, list[float]]:
         outside = np.concatenate([parts[b] for b in range(blocks) if b not in chosen])
         in_sharpe = _sharpe_columns(returns[inside])
         out_sharpe = _sharpe_columns(returns[outside])
-        if np.isnan(in_sharpe).all():
-            continue
-        best = int(np.nanargmax(in_sharpe))
-        filled = np.where(np.isnan(out_sharpe), -np.inf, out_sharpe)
-        omega = _average_rank(filled, best) / (columns + 1.0)
+        if not (np.isfinite(in_sharpe).all() and np.isfinite(out_sharpe).all()):
+            raise ValueError("CSCV requires defined Sharpe ratios for every strategy on both folds")
+        best = int(np.argmax(in_sharpe))
+        omega = _average_rank(out_sharpe, best) / (columns + 1.0)
         logits.append(math.log(omega / (1.0 - omega)))
     if not logits:
         raise ValueError("no combination had a defined in-sample Sharpe ratio")
     return float(np.mean(np.array(logits) <= 0.0)), logits
+
+
+def nonoverlapping_cohort_slice(horizon: int) -> slice:
+    """Decision sessions with prior same-horizon turnover and an in-window exit.
+
+    At t=horizon the prior cohort at t=0 exists. Execution is at t+1 and
+    liquidation at t+1+h. Missing realizations inside this calendar remain NaN.
+    """
+    if horizon < 1:
+        raise ValueError("horizon must be positive")
+    return slice(horizon, -(horizon + 1), horizon)
+
+
+def nonoverlapping_net_returns(net_returns: Array, horizon: int) -> Array:
+    return net_returns[nonoverlapping_cohort_slice(horizon)]
+
+
+def confirmation_cohort(
+    development: "FactorSeries", confirmation: "FactorSeries", horizon: int
+) -> tuple[Array, list[str]]:
+    """Align decision dates with realized, non-overlapping returns within each window."""
+    stride = nonoverlapping_cohort_slice(horizon)
+    returns = np.concatenate((development.ls_net[stride], confirmation.ls_net[stride]))
+    dates = [
+        day.isoformat() for window in (development, confirmation) for day in window.dates[stride]
+    ]
+    return returns, dates
+
+
+def selection_statistics(
+    returns: Array,
+    peers: list[Array],
+    trials: int,
+    blocks: int,
+    *,
+    fold_boundary: int | None = None,
+) -> dict[str, float | int | str | None]:
+    """Compare aligned, non-overlapping net return observations at one horizon.
+
+    DSR uses the cumulative number of looks. The variance floor is the null
+    sampling variance of a per-period Sharpe; empirical dispersion across
+    eligible official trials can increase it. CSCV requires at least two
+    distinct strategies and two complete observations per temporal block. Use
+    the largest even block count the common sample can support, capped at the
+    protocol target. Require at least four blocks (six symmetric partitions).
+    """
+    if trials < 1:
+        raise ValueError("trial count must be positive")
+    if blocks < 4 or blocks % 2:
+        raise ValueError("the CSCV block target must be even and at least four")
+    matrix = np.column_stack([*peers, returns])
+    common = np.isfinite(matrix).all(axis=1)
+    common_count = int(common.sum())
+    effective_blocks = min(blocks, 2 * (common_count // 4))
+    observations = int(np.isfinite(returns).sum())
+    lag = newey_west_lag(observations, 1)
+    net = returns
+    if fold_boundary is not None:
+        if not 0 <= fold_boundary <= len(returns):
+            raise ValueError("fold boundary must lie within the return series")
+        # Both folds contribute to the pooled mean and observation count. The
+        # embargo breaks lag products across folds for the HAC standard error.
+        net = np.concatenate(
+            (returns[:fold_boundary], np.full(lag, np.nan), returns[fold_boundary:])
+        )
+    report: dict[str, float | int | str | None] = {
+        "complete_share": float(common.mean()) if common.size else 0.0,
+        "trials": trials,
+        "observations": observations,
+        "net_t_nw": newey_west_t(net, lag),
+        "cohort_size": len(peers) + 1,
+        "common_observations": common_count,
+        "pbo_blocks_target": blocks,
+        "pbo_blocks_used": 0,
+        "psr": None,
+        "expected_max_sharpe": None,
+        "dsr": None,
+        "dsr_status": "insufficient_returns" if observations < 3 else "undefined_moments",
+        "pbo": None,
+        "pbo_status": "insufficient_returns",
+    }
+    if not peers:
+        report["pbo_status"] = "single_strategy"
+    elif effective_blocks >= 4:
+        report["pbo_blocks_used"] = effective_blocks
+        try:
+            report["pbo"] = pbo(matrix[common], effective_blocks)[0]
+            report["pbo_status"] = "estimated"
+        except ValueError:
+            report["pbo_status"] = "undefined_fold_sharpe"
+    try:
+        observed, skew, kurt, count = moments(returns)
+    except ValueError:
+        return report
+    ratios = [observed]
+    for other in peers:
+        try:
+            ratios.append(moments(other)[0])
+        except ValueError:
+            continue
+    variance = 1.0 / (count - 1)
+    if len(ratios) > 1:
+        variance = max(variance, float(np.var(ratios, ddof=1)))
+    report["sharpe_variance"] = variance
+    try:
+        report["psr"] = psr(observed, 0.0, count, skew, kurt)
+        report["expected_max_sharpe"] = expected_max_sharpe(variance, trials) if trials > 1 else 0.0
+        report["dsr"] = (
+            dsr(observed, count, skew, kurt, variance, trials) if trials > 1 else report["psr"]
+        )
+        report["dsr_status"] = "estimated"
+    except ValueError:
+        report["dsr_status"] = "undefined_psr"
+    return report

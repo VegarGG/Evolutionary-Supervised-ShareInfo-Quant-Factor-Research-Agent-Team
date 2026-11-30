@@ -14,7 +14,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
+from qfr_core.metrics.fingerprint import Fingerprint
+from qfr_core.metrics.matrix import row_spearman
+
+from qfh_evo.bounded_workbench import deserialize_fingerprint
+from qfh_evo.protocol_card import load_screening_config
 
 EconomicFamily = Literal[
     "momentum_trend",
@@ -46,6 +52,21 @@ def turnover_bucket(turnover: float | None) -> str:
 
 def horizon_bucket(horizon_days: int) -> str:
     return "short_h" if horizon_days <= 5 else "med_h"
+
+
+def _signed_similarity(
+    a: Fingerprint, b: Fingerprint, orientation: int, minimum: int, date_share: float
+) -> float | None:
+    if a.dates != b.dates:
+        return None
+    names = sorted(set(a.instruments).intersection(b.instruments))
+    if len(names) < minimum:
+        return None
+    correlations = row_spearman(a.aligned(names), b.aligned(names), minimum)
+    observed = correlations[np.isfinite(correlations)]
+    if observed.size == 0 or observed.size < len(a.dates) * date_share:
+        return None
+    return float(orientation * observed.mean())
 
 
 class CandidateSubmission(BaseModel):
@@ -461,10 +482,8 @@ class ShareInfoArchive:
         """Compact ShareInfo view for the Orchestrator, Workers, and Critic."""
         self.sync_released_feedback()
         with self._db() as db:
-            rows = [
-                self._unpack_candidate(dict(r))
-                for r in db.execute("SELECT * FROM candidates ORDER BY seq")
-            ]
+            records = db.execute("SELECT * FROM candidates ORDER BY seq").fetchall()
+            rows = [self._unpack_candidate(dict(r)) for r in records]
             lessons = [
                 dict(r)
                 for r in db.execute(
@@ -473,10 +492,31 @@ class ShareInfoArchive:
                 )
             ]
 
-        # MAP-Elites best per niche
+        # Fixed first-member anchors keep niche identities stable as better elites arrive.
+        policy = load_screening_config()["frontier"]
+        anchors: dict[str, tuple[Fingerprint, int]] = {}
+        membership: dict[str, str] = {}
+        occupancy: dict[str, int] = {}
         niches: dict[str, dict[str, Any]] = {}
-        for c in rows:
-            nk = c["niche_key"]
+        for c, record in zip(rows, records, strict=True):
+            fp = deserialize_fingerprint(json.loads(record["fingerprint_json"]))
+            best = float(policy["signed_rank_similarity_min"])
+            nk = ""
+            for key, (anchor, sign) in anchors.items():
+                sim = _signed_similarity(
+                    fp,
+                    anchor,
+                    c["expected_sign"] * sign,
+                    policy["min_common_instruments"],
+                    policy["min_common_date_share"],
+                )
+                if sim is not None and sim >= best and (not nk or sim > best):
+                    nk, best = key, sim
+            if not nk:
+                nk = f"behavior:{c['candidate_id']}"
+                anchors[nk] = (fp, c["expected_sign"])
+            membership[c["candidate_id"]] = nk
+            occupancy[nk] = occupancy.get(nk, 0) + 1
             if nk not in niches or c["w0_fitness"] > niches[nk]["w0_fitness"]:
                 niches[nk] = {
                     "candidate_id": c["candidate_id"],
@@ -500,23 +540,17 @@ class ShareInfoArchive:
         covered_families = {c["economic_family"] for c in rows}
         unexplored_families = [f for f in ALL_FAMILIES if f not in covered_families]
 
-        # Promising repair/mutation targets: decent signal or positive fitness with curable flags
+        # Give each behavior one opportunity before spending another slot on a relative.
+        for key, elite in niches.items():
+            elite["niche_size"] = occupancy[key]
+        ranked_elites = sorted(
+            niches.values(),
+            key=lambda e: (-e["w0_fitness"], e["niche_size"], e["candidate_id"]),
+        )
         mutation_targets = [
-            {
-                "candidate_id": c["candidate_id"],
-                "canonical_expression": c["canonical_expression"],
-                "horizon_days": c["horizon_days"],
-                "signed_rankic": c["w0_diagnostics"]["signal"]["signed_rankic_mean"],
-                "turnover": c["w0_diagnostics"]["execution_banded"]["turnover"],
-                "w0_flags": c["w0_diagnostics"]["diagnostic_flags"],
-                "critic_status": c["critic_status"],
-                "critic_note": (c["critic_review"] or {}).get("critique_summary", "")[:280],
-                "eval_tier": c["eval_tier"],
-                "eval_flags": c["eval_flags"],
-            }
-            for c in sorted(rows, key=lambda x: x["w0_fitness"], reverse=True)
-            if (c["w0_diagnostics"]["signal"]["signed_rankic_mean"] or 0.0) >= 0.010
-        ][:6]
+            {**c, "niche_key": membership[c["candidate_id"]]}
+            for c in ranked_elites[: policy["mutation_target_limit"]]
+        ]
 
         pending_critic = [
             {
@@ -539,12 +573,15 @@ class ShareInfoArchive:
             }
             for c in rows
             if c["critic_status"] == "pending"
+            and c["w0_diagnostics"].get("precritic_screen", {}).get("passed") is True
         ]
 
         approved_unpublished = [
             c["candidate_id"]
             for c in rows
-            if c["critic_status"] == "approved" and c["eval_tier"] == "not_published"
+            if c["critic_status"] == "approved"
+            and c["eval_tier"] == "not_published"
+            and c["w0_diagnostics"].get("precritic_screen", {}).get("passed") is True
         ]
 
         return {
@@ -555,6 +592,7 @@ class ShareInfoArchive:
                 for tier in ("w2_pass", "w1_pass", "rejected", "pending", "not_published")
             },
             "niche_elites": niches,
+            "candidate_niches": membership,
             "unexplored_families": unexplored_families,
             "top_mutation_targets": mutation_targets,
             "pending_critic_candidates": pending_critic,

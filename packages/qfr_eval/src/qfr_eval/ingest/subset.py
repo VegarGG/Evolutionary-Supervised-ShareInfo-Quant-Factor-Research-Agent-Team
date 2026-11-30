@@ -9,6 +9,7 @@ verified full + research (W0) snapshots for instant offline reuse.
 from __future__ import annotations
 
 import hashlib
+import re
 import shutil
 import uuid
 from datetime import date, timedelta
@@ -17,7 +18,14 @@ from pathlib import Path
 import polars as pl
 from pydantic import JsonValue
 from qfr_core.config import EpochConfig
-from qfr_core.data.panel import DATE, INSTRUMENT, build_panel, equal_weight_benchmark, sanity_checks
+from qfr_core.data.panel import (
+    DATE,
+    INSTRUMENT,
+    MEMBERSHIP_SCHEMA,
+    build_panel,
+    equal_weight_benchmark,
+    sanity_checks,
+)
 from qfr_core.data.qlib import QlibDirectory, QlibError
 from qfr_core.data.snapshot import (
     SnapshotData,
@@ -90,6 +98,51 @@ def select_asof_csi300_subset(
     return sorted(selected)
 
 
+def scheduled_csi300_membership(
+    membership: pl.DataFrame,
+    available: set[str],
+    calendar: list[date],
+    subset_size: int,
+    seed: int,
+    schedule: list[date] | None = None,
+) -> pl.DataFrame:
+    """Default to the first trading session of each month. Honor intervening index exits."""
+    if not calendar or subset_size < 1:
+        raise ValueError("scheduled CSI selection needs a calendar and a positive subset size")
+    if schedule is None:
+        schedule = [
+            day for i, day in enumerate(calendar) if not i or day.month != calendar[i - 1].month
+        ]
+    elif set(schedule) - set(calendar):
+        raise ValueError("CSI rebalance dates must be trading sessions within the build window")
+    dates = sorted({calendar[0], *schedule})
+    selected_intervals = []
+    for i, day in enumerate(dates):
+        through = dates[i + 1] - timedelta(days=1) if i + 1 < len(dates) else calendar[-1]
+        active = membership.filter(
+            (pl.col("universe") == "csi300") & (pl.col("start") <= day) & (pl.col("end") >= day)
+        )
+        if active.is_empty():
+            continue
+        names = set(active.get_column(INSTRUMENT).to_list())
+        if absent := names - available:
+            raise ValueError(f"missing historical data for CSI members: {sorted(absent)}")
+        chosen = select_asof_csi300_subset(
+            active, available, day, min(subset_size, len(names)), seed
+        )
+        selected_intervals.append(
+            active.filter(pl.col(INSTRUMENT).is_in(chosen)).select(
+                "universe",
+                INSTRUMENT,
+                pl.lit(day).alias("start"),
+                pl.min_horizontal(pl.col("end"), pl.lit(through)).alias("end"),
+            )
+        )
+    if not selected_intervals:
+        raise ValueError("no eligible constituents on the CSI rebalance schedule")
+    return pl.concat(selected_intervals).select(list(MEMBERSHIP_SCHEMA)).sort(INSTRUMENT, "start")
+
+
 def build_csi300_subset_snapshots(
     archive_path: Path,
     work_dir: Path,
@@ -98,8 +151,25 @@ def build_csi300_subset_snapshots(
     warmup_calendar_days: int = 400,
     benchmark_symbol: str = "SH000300",
     seed: int = 20261126,
+    *,
+    dataset_id: str | None = None,
+    rebalance_dates: list[date] | None = None,
 ) -> BuildResult:
-    """Build or reuse full + research (W0) snapshots for a CSI300 subset."""
+    """Build a versioned CSI subset. Each scheduled selection uses that session's index members."""
+    if work_dir.name == "csi300_s1" or dataset_id == "csi300_s1":
+        raise ValueError("csi300_s1 is frozen; use a new CSI dataset ID")
+    if dataset_id is None and re.fullmatch(r"csi300_s\d+", work_dir.name):
+        dataset_id = work_dir.name
+    if dataset_id is not None:
+        if not re.fullmatch(r"csi300_s(?:[2-9]|[1-9]\d+)", dataset_id):
+            raise ValueError("expected versioned CSI dataset ID such as csi300_s2")
+        if epoch.W3.end is None:
+            raise ValueError(
+                "resolve the epoch end against the trading calendar before a versioned CSI build"
+            )
+        if work_dir.name != dataset_id:
+            work_dir = work_dir / dataset_id
+    schedule = sorted(set(rebalance_dates)) if rebalance_dates is not None else None
     zones = ZoneDirs.under(work_dir / "snapshots")
     archive_sha = file_sha256(archive_path)
     start_bound = epoch.W0.start - timedelta(days=warmup_calendar_days)
@@ -114,6 +184,11 @@ def build_csi300_subset_snapshots(
             full_snap.manifest.archive_sha256 == archive_sha
             and full_snap.manifest.source_details.get("subset_size") == subset_size
             and full_snap.manifest.source_details.get("seed") == seed
+            and full_snap.manifest.source_details.get("dataset_id") == dataset_id
+            and full_snap.manifest.source_details.get("epoch_config")
+            == (epoch.model_dump(mode="json") if dataset_id else None)
+            and full_snap.manifest.source_details.get("scheduled_rebalances")
+            == ([d.isoformat() for d in schedule] if schedule is not None else None)
             and full_snap.manifest.source_details.get("asof_selection_date")
             == epoch.W0.start.isoformat()
             and res_snap.manifest.research_cutoff == epoch.W0.end
@@ -140,25 +215,31 @@ def build_csi300_subset_snapshots(
     all_calendar = qdir.calendar()
     start_bound = epoch.W0.start - timedelta(days=warmup_calendar_days)
     end_bound = epoch.W3.end or all_calendar[-1]
+    if dataset_id is not None and (
+        all_calendar[0] > epoch.W0.start or all_calendar[-1] < end_bound
+    ):
+        raise ValueError("the CSI archive calendar does not span the resolved epoch")
     calendar = [d for d in all_calendar if start_bound <= d <= end_bound]
 
     membership_all = qdir.membership("csi300")
     available = set(qdir.symbols())
-    selected = select_asof_csi300_subset(
-        membership_all, available, epoch.W0.start, subset_size, seed=seed
-    )
-
-    # Keep point-in-time csi300 intervals for selected names within [start_bound, end_bound].
-    # Also ensure selected names remain eligible across the subset benchmark experiment if they were
-    # selected as-of W0.start, while preserving suspensions and listing rules.
-    membership = membership_all.filter(
-        pl.col(INSTRUMENT).is_in(selected)
-        & (pl.col("end") >= calendar[0])
-        & (pl.col("start") <= calendar[-1])
-    ).with_columns(
-        pl.max_horizontal(pl.col("start"), pl.lit(calendar[0])).alias("start"),
-        pl.min_horizontal(pl.col("end"), pl.lit(calendar[-1])).alias("end"),
-    )
+    if dataset_id is not None or schedule is not None:
+        membership = scheduled_csi300_membership(
+            membership_all, available, calendar, subset_size, seed, schedule
+        )
+        selected = sorted(set(membership.get_column(INSTRUMENT).to_list()))
+    else:
+        selected = select_asof_csi300_subset(
+            membership_all, available, epoch.W0.start, subset_size, seed=seed
+        )
+        membership = membership_all.filter(
+            pl.col(INSTRUMENT).is_in(selected)
+            & (pl.col("end") >= calendar[0])
+            & (pl.col("start") <= calendar[-1])
+        ).with_columns(
+            pl.max_horizontal(pl.col("start"), pl.lit(calendar[0])).alias("start"),
+            pl.min_horizontal(pl.col("end"), pl.lit(calendar[-1])).alias("end"),
+        )
 
     required = ["open", "high", "low", "close", "volume", "amount", "factor"]
     optional = ["vwap"]
@@ -170,6 +251,14 @@ def build_csi300_subset_snapshots(
     ]
     observations = pl.concat([f for f in frames if not f.is_empty()], how="vertical_relaxed")
     panel = build_panel(observations, calendar, membership)
+    if dataset_id is not None or schedule is not None:
+        # Do not expose pre-entry rows of a name selected only by a later rebalance.
+        first_selected = membership.group_by(INSTRUMENT).agg(pl.col("start").min())
+        panel = (
+            panel.join(first_selected, on=INSTRUMENT)
+            .filter(pl.col(DATE) >= pl.col("start"))
+            .drop("start")
+        )
     checks = sanity_checks(panel)
 
     try:
@@ -181,7 +270,12 @@ def build_csi300_subset_snapshots(
         )
         bench_name = benchmark_symbol
     except QlibError:
-        bench = equal_weight_benchmark(panel, "csi300")
+        benchmark_panel = panel
+        if dataset_id is not None or schedule is not None:
+            benchmark_panel = panel.with_columns(
+                pl.col("in_csi300").shift(1).over(INSTRUMENT).fill_null(False)
+            )
+        bench = equal_weight_benchmark(benchmark_panel, "csi300")
         bench_name = "equal_weight_csi300_subset"
 
     first_day = panel.get_column(DATE).min()
@@ -196,10 +290,15 @@ def build_csi300_subset_snapshots(
     data = SnapshotData(panel=panel, membership=membership, calendar=cal_df)
     source = SnapshotSource(
         source="cn",
-        release_tag="local_qlib_subset",
+        release_tag=dataset_id or "local_qlib_subset",
         archive_sha256=archive_sha,
         source_details={
             "provider": "chenditc/investment_data",
+            "dataset_id": dataset_id,
+            "epoch_config": epoch.model_dump(mode="json") if dataset_id else None,
+            "scheduled_rebalances": [d.isoformat() for d in schedule]
+            if schedule is not None
+            else None,
             "subset_size": subset_size,
             "asof_selection_date": epoch.W0.start.isoformat(),
             "seed": seed,
@@ -207,7 +306,11 @@ def build_csi300_subset_snapshots(
         },
         conventions={
             "prices": "adjusted; close_raw = close / factor",
-            "universe": "as-of W0.start stratified CSI300 subset with point-in-time intervals",
+            "universe": (
+                "scheduled stratified CSI300 selection, effective inclusive membership intervals"
+                if dataset_id is not None or schedule is not None
+                else "as-of W0.start stratified CSI300 subset with point-in-time intervals"
+            ),
             "benchmark": bench_name,
         },
         checks=checks,

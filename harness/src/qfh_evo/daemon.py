@@ -24,6 +24,7 @@ from qfh_evo.archive import (
     ShareInfoArchive,
 )
 from qfh_evo.bounded_workbench import BoundedWorkbench
+from qfh_evo.protocol_card import allowed_factor_fields
 
 
 def sanitize_lossless_json(value: Any) -> Any:
@@ -39,6 +40,38 @@ def sanitize_lossless_json(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [sanitize_lossless_json(v) for v in value]
     return value
+
+
+def _precritic_screen(workbench: BoundedWorkbench, evaluation: dict[str, Any]) -> dict[str, Any]:
+    """Apply the locked W0 bars to host-cached, unrounded measurements."""
+    values = evaluation.get("_screening", {})
+    policy = workbench.screening["precritic"]
+    gates = workbench.protocol["gates"]["w1_factor"]
+    floors = {
+        "signed_rankic_mean": gates["rankic_min"],
+        "signed_rankic_ir": gates["ir_min"],
+        "rankic_t_nw": max(gates["nw_t_min"], policy["nw_t_min"]),
+        "coverage": workbench.protocol["screening"]["coverage_min"],
+        "fold_positive_share": policy["fold_positive_share_min"],
+        "horizon_top_net_excess_ir": max(
+            gates.get("horizon_top_net_excess_ir_min", 0.0),
+            policy["horizon_top_net_excess_ir_min"],
+        ),
+        "w0_fitness": policy["fitness_min"],
+    }
+    failed = []
+    for name, floor in floors.items():
+        value = values.get(name)
+        if value is None or not math.isfinite(value) or value < floor:
+            failed.append(name)
+    turnover = values.get("turnover")
+    if (
+        turnover is None
+        or not math.isfinite(turnover)
+        or turnover > min(gates["turnover_max"], policy["turnover_max"])
+    ):
+        failed.append("turnover")
+    return {"passed": not failed, "failed_bars": failed}
 
 
 class ResearchDaemonState:
@@ -85,12 +118,32 @@ class ResearchDaemonState:
                 }
             return dict(self.sessions[session_id])
 
+    def _development_feedback(self, candidate: dict[str, Any]) -> None:
+        if candidate.get("eval_tier") not in ("w1_pass", "w2_pass", "rejected"):
+            return
+        if candidate["eval_tier"] == "w2_pass":
+            candidate["eval_tier"] = "w1_pass"
+        # Older campaign reports combined development and confirmation flags.
+        path = self.archive.feedback_dir / f"{candidate['candidate_id']}.json"
+        report = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        if not str(report.get("evaluator_code_version", "")).startswith("qfh-evo-evaluator/2/"):
+            candidate["eval_flags"] = []
+        candidate.pop("eval_reason_codes", None)
+
+    def _model_frontier(self) -> dict[str, Any]:
+        frontier = self.archive.frontier_summary()
+        counts = frontier["tier_counts"]
+        counts["w1_pass"] += counts.pop("w2_pass", 0)
+        for candidate in (*frontier["niche_elites"].values(), *frontier["top_mutation_targets"]):
+            self._development_feedback(candidate)
+        return frontier
+
     def handle(self, op: str, session_id: str, args: dict[str, Any]) -> dict[str, Any]:
         member = self.session_of(session_id)
         role = member["role"]
 
         if op == "archive_status":
-            frontier = self.archive.frontier_summary()
+            frontier = self._model_frontier()
             return {
                 "dataset": self.dataset_label,
                 "protocol_id": self.protocol_id,
@@ -104,17 +157,10 @@ class ResearchDaemonState:
                 "member": member,
                 "frontier": frontier,
                 "dsl_quick_guide": {
-                    "fields": [
-                        "$open",
-                        "$high",
-                        "$low",
-                        "$close",
-                        "$vwap",
-                        "$volume",
-                        "$amount",
-                        "$ret",
-                        "$adv20",
-                    ],
+                    "fields": [f"${f}" for f in allowed_factor_fields(self.workbench.protocol)],
+                    "field_metadata": self.workbench.protocol["eligibility"].get(
+                        "field_metadata", {}
+                    ),
                     "allowed_windows": list(self.workbench.wb.limits.windows),
                     "ts_ops": [
                         "Ref",
@@ -147,12 +193,7 @@ class ResearchDaemonState:
                         "Min2",
                         "If",
                     ],
-                    "examples": [
-                        "Rank(-Pct($close, 5))",
-                        "Zscore(EMA($ret, 5) / Std($ret, 20))",
-                        "Rank(-Corr($close, $volume, 10))",
-                        "Neutralize(TsZ($vwap / $close - 1, 10))",
-                    ],
+                    "examples": ["Abs($close - $close)", "Mean($close - $close, 5)"],
                 },
             }
 
@@ -170,12 +211,14 @@ class ResearchDaemonState:
             sub_role = str(args["role"])
             if sub_role not in ("factor_worker", "critic", "strategist"):
                 raise ValueError(f"unsupported subagent role: {sub_role}")
+            frontier = self._model_frontier()
+            if sub_role == "critic" and not frontier["pending_critic_candidates"]:
+                return {"ok": False, "reason": "No candidates passed the host W0 screen for review"}
             gen = self.archive.current_generation()
             slug = sub_role.replace("_", "-")
             child_id = f"qfh-evo-{slug}-{uuid.uuid4().hex[:10]}"
             actor = f"{slug}-g{gen}-{uuid.uuid4().hex[:4]}"
             self.register_session(child_id, sub_role, actor, generation=gen)
-            frontier = self.archive.frontier_summary()
             return {
                 "child_id": child_id,
                 "actor": actor,
@@ -197,6 +240,8 @@ class ResearchDaemonState:
             cand = self.archive.get_candidate(cid)
             if cand is None:
                 raise ValueError(f"unknown candidate_id {cid}")
+            self._development_feedback(cand)
+            cand["niche_key"] = self.archive.frontier_summary()["candidate_niches"][cid]
             return cand
 
         if op == "validate_dsl":
@@ -212,16 +257,26 @@ class ResearchDaemonState:
             if role not in ("factor_worker", "orchestrator"):
                 raise ValueError("only factor_worker or orchestrator may run W0 evaluations")
             parent_id = args.get("parent_id")
-            parent_rec = self.archive.get_candidate(str(parent_id)) if parent_id else None
-            if parent_id and parent_rec is None:
-                raise ValueError(f"unknown parent_id {parent_id}")
+            parent_ids = args.get("parent_ids", [parent_id] if parent_id else [])
+            if (
+                not isinstance(parent_ids, list)
+                or len(parent_ids) > 2
+                or not all(isinstance(p, str) for p in parent_ids)
+                or len(set(parent_ids)) != len(parent_ids)
+                or (parent_id and parent_ids != [parent_id])
+            ):
+                raise ValueError("Supply up to two distinct parent IDs")
+            parents = [self.archive.get_candidate(p) for p in parent_ids]
+            if any(p is None for p in parents):
+                raise ValueError("unknown parent_id")
             return self.workbench.evaluate_w0_bounded(
                 worker_id=member["actor"],
                 generation=member["generation"],
                 expression=str(args["expression"]),
                 expected_sign=int(args.get("expected_sign", 1)),  # type: ignore[arg-type]
                 horizon_days=int(args.get("horizon_days", 5)),
-                parent_record=parent_rec,
+                parent_record=parents[0] if parents else None,
+                parent_ids=tuple(parent_ids),
                 archive_expressions=self.archive.all_expressions(),
                 archive_fingerprints=self.archive.all_fingerprints(),
             )
@@ -251,11 +306,16 @@ class ResearchDaemonState:
                     "Call evaluate_w0_bounded on this exact (expression, expected_sign, "
                     "horizon_days) tuple before submit_candidate."
                 )
+            if evaluated.get("snapshot_id") != self.workbench.wb.snapshot.snapshot_id:
+                raise ValueError("Evaluate this candidate on the current W0 snapshot")
+            if sub.parent_ids != evaluated.get("parent_ids", []):
+                raise ValueError("Evaluate the candidate with the same declared parents")
+            screen = _precritic_screen(self.workbench, evaluated)
             created = self.archive.add_candidate(
                 generation=member["generation"],
                 worker_id=member["actor"],
                 submission=sub,
-                w0_result=evaluated,
+                w0_result={**evaluated, "precritic_screen": screen},
                 fingerprint=evaluated["_fingerprint"],
             )
             return {
@@ -263,7 +323,10 @@ class ResearchDaemonState:
                 "candidate_id": created["candidate_id"],
                 "canonical_expression": created["canonical_expression"],
                 "w0_fitness": created["w0_fitness"],
-                "niche_key": created["niche_key"],
+                "niche_key": self.archive.frontier_summary()["candidate_niches"][
+                    created["candidate_id"]
+                ],
+                "precritic_screen": screen,
                 "diagnostic_flags": created["w0_diagnostics"]["diagnostic_flags"],
             }
 
@@ -275,12 +338,15 @@ class ResearchDaemonState:
             if role not in ("critic", "orchestrator"):
                 raise ValueError("only critic may submit candidate reviews")
             dec = CriticDecision.model_validate(args)
+            self._require_screened(dec.candidate_id)
             return self.archive.record_critic_review(dec)
 
         if op == "publish_generation_survivors":
             if role != "orchestrator":
                 raise ValueError("only orchestrator may publish survivors to the Evaluator Outbox")
             cids = [str(x) for x in args.get("candidate_ids", [])]
+            for cid in cids:
+                self._require_screened(cid)
             published = (
                 self.archive.publish_approved(
                     cids,
@@ -299,6 +365,13 @@ class ResearchDaemonState:
             }
 
         raise ValueError(f"unknown daemon operation: {op}")
+
+    def _require_screened(self, cid: str) -> None:
+        candidate = self.archive.get_candidate(cid)
+        if candidate is None:
+            raise ValueError(f"unknown candidate_id {cid}")
+        if candidate["w0_diagnostics"].get("precritic_screen", {}).get("passed") is not True:
+            raise ValueError(f"{cid} did not pass the host W0 screen")
 
 
 class ResearchDaemonServer:
