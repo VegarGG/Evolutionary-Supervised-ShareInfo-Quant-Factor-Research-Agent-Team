@@ -549,6 +549,37 @@ def _insert_pending(
         conn.close()
 
 
+def test_w0_ledger_from_before_the_claim_columns_is_upgraded_in_place(
+    tmp_path: Path, world
+) -> None:
+    conn = sqlite3.connect(tmp_path / "w0.sqlite3")
+    conn.execute(
+        "CREATE TABLE w0_trial_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, "
+        "generation INTEGER NOT NULL, worker_id TEXT NOT NULL, ast_hash TEXT NOT NULL, "
+        "canonical_expression TEXT NOT NULL, expected_sign INTEGER NOT NULL, "
+        "horizon_days INTEGER NOT NULL, cache_key TEXT NOT NULL, result_json TEXT NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO w0_trial_ledger (at, generation, worker_id, ast_hash, canonical_expression, "
+        "expected_sign, horizon_days, cache_key, result_json) VALUES (?,?,?,?,?,?,?,?,?)",
+        ("2026-11-26T00:00:00+00:00", 1, "w-old", "a" * 64, "Rank($close)", 1, 5, "k", "{}"),
+    )
+    conn.commit()
+    conn.close()
+
+    upgraded = _workbench(tmp_path, world)
+    assert _ledger(upgraded, "SELECT worker_id, state, claim_key FROM w0_trial_ledger") == [
+        ("w-old", "completed", None)
+    ]
+    # Opening the upgraded ledger again adds nothing, and no database error is swallowed to
+    # make that so: the columns are looked up before they are added.
+    again = _workbench(tmp_path, world)
+    columns = [row[1] for row in _ledger(again, "PRAGMA table_info(w0_trial_ledger)")]
+    assert columns.count("state") == 1 and columns.count("claim_key") == 1
+    source = Path(workbench_module.__file__).read_text(encoding="utf-8")
+    assert "except sqlite3.OperationalError" not in source
+
+
 def test_stale_pending_w0_rows_are_swept_on_start(tmp_path: Path, world) -> None:
     bwb = _workbench(tmp_path, world)
     checked = bwb.validate_dsl("Rank(Pct($close, 5))")

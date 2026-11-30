@@ -357,12 +357,13 @@ class BoundedWorkbench:
                 "state TEXT NOT NULL DEFAULT 'completed', "
                 "result_json TEXT NOT NULL)"
             )
-            try:
+            # Ledgers written before these columns existed gain them here. The column list is
+            # read first, so no database error has to be swallowed to make this repeatable.
+            columns = {row[1] for row in db.execute("PRAGMA table_info(w0_trial_ledger)")}
+            if "state" not in columns:
                 db.execute(
                     "ALTER TABLE w0_trial_ledger ADD COLUMN state TEXT NOT NULL DEFAULT 'completed'"
                 )
-            except sqlite3.OperationalError:
-                pass
             db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_w0_worker ON w0_trial_ledger(worker_id, cache_key)"
             )
@@ -372,10 +373,8 @@ class BoundedWorkbench:
             # A pending claim holds its (worker, generation, cache key) identity in claim_key.
             # The unique index makes a second identical pending claim impossible. The column is
             # NULL on every finished row and on rows written before it existed.
-            try:
+            if "claim_key" not in columns:
                 db.execute("ALTER TABLE w0_trial_ledger ADD COLUMN claim_key TEXT")
-            except sqlite3.OperationalError:
-                pass
             db.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_w0_claim_key ON w0_trial_ledger(claim_key)"
             )
