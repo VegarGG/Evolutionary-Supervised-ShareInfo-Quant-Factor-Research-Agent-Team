@@ -1416,7 +1416,11 @@ one separately. The runner alone is `just harness-evo-research-only`.
   between `W0.start` and `W3.end`. For an ETF, a session without a vendor bar is
   missing, because the vendors record no suspension state. For a stock, a
   session outside its first and last traded bar is missing, and a session inside
-  that span without a close is a suspension that the archive recorded.
+  that span without a close is a suspension that the archive recorded. The
+  stock calendar comes from the archive. The ETF bundle carries no exchange
+  calendar, so the ETF calendar is the union of the bundle's bar dates, and a
+  session that every fund lacks is not detected. A check against an exchange
+  calendar is left open.
 - `max_missing_sessions_per_symbol` is the explicit allowance and defaults to
   zero, so a build with any gap stops until the operator accepts it. Accepted
   gaps are written to the full snapshot's manifest only.
