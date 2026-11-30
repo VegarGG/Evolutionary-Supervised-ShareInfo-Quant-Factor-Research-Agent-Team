@@ -72,6 +72,7 @@ from qfh_evo.ipc import (
     candidate_id_from_filename,
     decode_manifest,
     is_candidate_id,
+    parse_json_strict,
     read_regular_file,
     sha256_hex,
 )
@@ -1196,6 +1197,11 @@ class IndependentEvaluator:
         peers = {}
         history_complete = tuple_observed and not unidentified_w0
         for path in sorted({p.resolve() for p in official}):
+            ledger_outbox = (
+                self.outbox_dir
+                if path == self.ledger_path.resolve()
+                else path.parent.parent / "ipc" / "outbox"
+            ).resolve()
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
                 # Older official ledgers have neither the released projection nor its
                 # binding columns. The digest-bound owner evidence identifies their scope.
@@ -1208,11 +1214,16 @@ class IndependentEvaluator:
                     + released_column
                     + " FROM trial_ledger"
                 ).fetchall()
-            ledger_outbox = (
-                self.outbox_dir
-                if path == self.ledger_path.resolve()
-                else path.parent.parent / "ipc" / "outbox"
-            ).resolve()
+                if db.execute("PRAGMA table_info(invalid_manifests)").fetchone():
+                    # A recovered outbox can re-create an already refused publication.
+                    # It cannot enter the numerical evaluator or consume another look.
+                    accounted.update(
+                        (ledger_outbox, cid)
+                        for (cid,) in db.execute(
+                            "SELECT DISTINCT candidate_id FROM invalid_manifests "
+                            "WHERE candidate_id IS NOT NULL AND released_report_json != ''"
+                        )
+                    )
             for cid, ast_hash, digest, released_json in records:
                 accounted.add((ledger_outbox, cid))
                 released = json.loads(released_json) if released_json else {}
@@ -1255,10 +1266,12 @@ class IndependentEvaluator:
         pending = 0
         for directory in sorted(outboxes):
             for entry in directory.glob("cand_*.json"):
-                if (directory, entry.stem) in accounted:
+                cid = candidate_id_from_filename(entry.name)
+                if cid is None or (directory, cid) in accounted:
                     continue
                 try:
-                    announced = json.loads(entry.read_text(encoding="utf-8"))
+                    raw = read_regular_file(directory, entry.name, self.settings.max_manifest_bytes)
+                    announced = parse_json_strict(raw)
                     if (
                         not isinstance(announced, dict)
                         or announced.get("candidate_id") != entry.stem
@@ -1279,7 +1292,9 @@ class IndependentEvaluator:
                         ):
                             history_complete = False
                         pending += 1
-                except (OSError, ValueError):
+                except FileNotFoundError:
+                    continue  # The publishing campaign quarantined the entry during the scan.
+                except (OSError, ValueError, RecursionError):
                     history_complete = False
         gates = self.protocol["gates"]["acceptance"]
         stats = selection_statistics(

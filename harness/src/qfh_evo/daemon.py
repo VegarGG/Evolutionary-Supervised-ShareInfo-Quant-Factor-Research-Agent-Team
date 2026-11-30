@@ -31,6 +31,7 @@ from qfh_evo.archive import (
 )
 from qfh_evo.bounded_workbench import BoundedWorkbench
 from qfh_evo.eventlog import EventLog, get_event_log
+from qfh_evo.ipc import decode_released_report, read_regular_file
 from qfh_evo.protocol_card import allowed_factor_fields
 from qfh_evo.systems import CampaignLimits, load_systems_config
 
@@ -208,18 +209,14 @@ class ResearchDaemonState:
             if known is not None:
                 return dict(known)
             if self._root_claims_left <= 0:
-                claimable = False
-            else:
-                claimable = True
-                self._root_claims_left -= 1
-        if not claimable:
-            self._log.warning(
-                "daemon_unknown_session_refused", outcome="failed", session_id=session_id[:200]
-            )
-            raise DaemonAccessError(
-                "unknown session id: this research daemon serves registered sessions only"
-            )
-        try:
+                self._log.warning(
+                    "daemon_unknown_session_refused", outcome="failed", session_id=session_id[:200]
+                )
+                raise DaemonAccessError(
+                    "unknown session id: this research daemon serves registered sessions only"
+                )
+            # DSH can dispatch parallel tools on a new chat's first turn. Publish
+            # its durable identity and consume its claim as one visible transition.
             gen = self.archive.current_generation()
             self.archive.register_session(
                 session_id=session_id,
@@ -228,37 +225,57 @@ class ResearchDaemonState:
                 generation=gen,
                 origin="root_claimed",
             )
-        except Exception:
-            with self._lock:
-                self._root_claims_left += 1
-            raise
-        self._log.warning(
-            "daemon_root_session_claimed",
-            generation_id=gen,
-            outcome="ok",
-            session_id=session_id,
-            claims_left=self._root_claims_left,
-        )
-        return self._remember(
-            {
+            self._root_claims_left -= 1
+            remaining = self._root_claims_left
+            member = {
                 "session_id": session_id,
                 "role": "orchestrator",
                 "actor": "orchestrator",
                 "generation": gen,
             }
+            self.sessions[session_id] = member
+        self._log.warning(
+            "daemon_root_session_claimed",
+            generation_id=gen,
+            outcome="ok",
+            session_id=session_id,
+            claims_left=remaining,
         )
+        return dict(member)
 
     def _development_feedback(self, candidate: dict[str, Any]) -> None:
-        if candidate.get("eval_tier") not in ("w1_pass", "w2_pass", "rejected"):
+        tier = candidate.get("eval_tier")
+        if tier not in ("w1_pass", "w2_pass", "rejected"):
             return
-        if candidate["eval_tier"] == "w2_pass":
+        if tier == "w2_pass":
             candidate["eval_tier"] = "w1_pass"
-        # Older campaign reports combined development and confirmation flags.
-        path = self.archive.feedback_dir / f"{candidate['candidate_id']}.json"
-        report = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-        if not str(report.get("evaluator_code_version", "")).startswith("qfh-evo-evaluator/2/"):
-            candidate["eval_flags"] = []
         candidate.pop("eval_reason_codes", None)
+        # Older archives can contain mixed-window flags. Bind the provenance check to the
+        # settled candidate, even if its original feedback file has since been replaced.
+        settled_flags = candidate.pop("eval_flags", [])
+        candidate["eval_flags"] = []
+        if not settled_flags:
+            return
+        cid = candidate["candidate_id"]
+        try:
+            raw = read_regular_file(
+                self.archive.feedback_dir, f"{cid}.json", self.archive.max_feedback_bytes
+            )
+            report, _ = decode_released_report(raw)
+        except (OSError, ValueError):
+            return
+        published = candidate if "ast_hash" in candidate else self.archive.get_candidate(cid)
+        if (
+            published
+            and report.candidate_id == cid
+            and report.ast_hash == published["ast_hash"]
+            and report.protocol_id == self.protocol_id
+            and report.protocol_version == str(self.workbench.protocol["version"])
+            and report.tier == tier
+            and report.diagnostic_flags == settled_flags
+            and report.evaluator_code_version.startswith("qfh-evo-evaluator/2/")
+        ):
+            candidate["eval_flags"] = settled_flags
 
     def _model_frontier(self) -> dict[str, Any]:
         frontier = self.archive.frontier_summary()
@@ -293,6 +310,11 @@ class ResearchDaemonState:
             return {
                 "dataset": self.dataset_label,
                 "protocol_id": self.protocol_id,
+                **(
+                    {"public_protocol": self.workbench.protocol}
+                    if args.get("include_protocol") is True
+                    else {}
+                ),
                 "research_window": {
                     "name": "W0",
                     "start": self.workbench.wb.window.start.isoformat(),
@@ -394,11 +416,13 @@ class ResearchDaemonState:
 
         if op == "inspect_candidate":
             cid = str(args["candidate_id"])
+            # Reconcile feedback before reading the candidate's released tier.
+            niches = self.archive.frontier_summary()["candidate_niches"]
             cand = self.archive.get_candidate(cid)
-            if cand is None:
+            if cand is None or cid not in niches:
                 raise ValueError(f"unknown candidate_id {cid}")
             self._development_feedback(cand)
-            cand["niche_key"] = self.archive.frontier_summary()["candidate_niches"][cid]
+            cand["niche_key"] = niches[cid]
             return cand
 
         if op == "validate_dsl":

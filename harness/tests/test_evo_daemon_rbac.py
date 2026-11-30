@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -122,6 +123,12 @@ def test_web_ui_root_claims_are_bounded_and_recorded(tmp_path: Path, world) -> N
     state = _state(tmp_path, world, log=captured, root_session_claims=1)
     # DSH names the first root chat itself. Exactly one unknown id may become the root.
     status = state.handle("archive_status", "dsh-chat-1", {})
+    assert "public_protocol" not in status
+    card = state.handle("archive_status", "dsh-chat-1", {"include_protocol": True})[
+        "public_protocol"
+    ]
+    assert card == state.workbench.protocol
+    assert set(card["gates"]) == {"w1_factor", "w1_strategy"}
     assert status["member"] == {
         "session_id": "dsh-chat-1",
         "role": "orchestrator",
@@ -146,6 +153,35 @@ def test_web_ui_root_claims_are_bounded_and_recorded(tmp_path: Path, world) -> N
 
 
 # --- Role separation ----------------------------------------------------------------------
+
+
+def test_concurrent_first_reads_share_one_web_root_claim(tmp_path, world, monkeypatch):
+    state = _state(tmp_path, world, root_session_claims=1)
+    registering, second_started, release = threading.Event(), threading.Event(), threading.Event()
+    register = state.archive.register_session
+
+    def delayed_registration(**kwargs):
+        registering.set()
+        assert release.wait(5)
+        register(**kwargs)
+
+    def second_read():
+        second_started.set()
+        return state.session_of("browser-chat")
+
+    monkeypatch.setattr(state.archive, "register_session", delayed_registration)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(state.session_of, "browser-chat")
+        try:
+            assert registering.wait(2)
+            second = pool.submit(second_read)
+            assert second_started.wait(2)
+            with pytest.raises(TimeoutError):
+                second.result(timeout=0.1)
+        finally:
+            release.set()
+        assert first.result() == second.result()
+    assert _session_rows(state) == [("browser-chat", "orchestrator", "root_claimed", None)]
 
 
 def test_role_tables_keep_submit_review_and_publish_apart() -> None:

@@ -571,7 +571,7 @@ def test_feedback_sync_verifies_bindings_before_updating(tmp_path: Path) -> None
 
     # Files that are not named after a candidate, and reports for unknown or unpublished
     # candidates, change nothing.
-    for stray in ("cand_0001.json.bak", "notes.json", "cand_1.json", "cand_0001.JSON"):
+    for stray in ("cand_0001.json.bak", "notes.json", "cand_1.json", "cand_0098.JSON"):
         write_feedback(archive, stray, good)
     write_feedback(archive, "cand_0099.json", released_report("cand_0099", ast_hash))
     write_feedback(

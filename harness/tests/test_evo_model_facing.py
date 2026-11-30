@@ -191,6 +191,9 @@ def test_model_tools_seal_confirmation_including_legacy_reports(state, version, 
         "evaluator_code_version": version,
     }
     (state.archive.feedback_dir / f"{cid}.json").write_text(json.dumps(report))
+    # A browser can ask about this candidate immediately after evaluator publication.
+    first_read = state.handle("inspect_candidate", "root", {"candidate_id": cid})
+    assert first_read["eval_tier"] == "w1_pass" and first_read["eval_flags"] == flags
     frontier = state.handle("archive_status", "root", {})["frontier"]
     assert frontier["tier_counts"]["w1_pass"] == 1 and "w2_pass" not in frontier["tier_counts"]
     for item in [
@@ -200,3 +203,10 @@ def test_model_tools_seal_confirmation_including_legacy_reports(state, version, 
     ]:
         assert item["eval_tier"] == "w1_pass" and item["eval_flags"] == flags
         assert "eval_reason_codes" not in item
+
+    for replacement in ("{", json.dumps({**report, "ast_hash": "f" * 64})):
+        (state.archive.feedback_dir / f"{cid}.json").write_text(replacement)
+        current = state.handle("inspect_candidate", "root", {"candidate_id": cid})
+        assert current["eval_tier"] == "w1_pass" and current["eval_flags"] == []
+        frontier = state.handle("archive_status", "root", {})["frontier"]
+        assert frontier["top_mutation_targets"][0]["eval_flags"] == []

@@ -498,8 +498,28 @@ def test_concurrent_publications_enter_deflation_before_any_peer_finishes(tmp_pa
             1,
         )
         assert stats["trials"] == 3
+    evaluators[0].require_binding()
     evaluators[0]._evaluate_one(trials[0], trial_number=1)
     stats = evaluators[1]._selection_evidence(trials[1], sample, dates)
     assert (stats["trials"], stats["official_trials"], stats["pending_official_looks"]) == (3, 2, 0)
     (evaluators[0].outbox_dir / "cand_0002.json").write_text("{}")
     assert not evaluators[1]._selection_evidence(trials[1], sample, dates)["trial_history_complete"]
+
+    # Quarantine ends this publication. An archive recovering the same filename must
+    # not turn it back into a pending numerical look in another campaign's statistics.
+    peer, current = evaluators
+    peer.poll_once()
+    refused = json.loads((peer.feedback_dir / "cand_0002.json").read_text())
+    assert refused["tier"] == "invalid_manifest"
+    peer_trial = manifest(peer, built.snapshots["research"], cid="cand_0002")
+    (peer.outbox_dir / "cand_0002.json").write_text(json.dumps(peer_trial))
+    stats = current._selection_evidence(trials[1], sample, dates)
+    assert stats["trial_history_complete"] and stats["pending_official_looks"] == 0
+
+    # The peer scan uses the same file-size bound as primary manifest admission.
+    oversized = manifest(peer, built.snapshots["research"], cid="cand_0003")
+    (peer.outbox_dir / "cand_0003.json").write_text(
+        json.dumps(oversized) + " " * current.settings.max_manifest_bytes
+    )
+    stats = current._selection_evidence(trials[1], sample, dates)
+    assert not stats["trial_history_complete"] and stats["pending_official_looks"] == 0
