@@ -889,8 +889,8 @@ def run_evolution_campaign(
                     base_url=guard.anthropic_base_url,
                     api_key=guard.local_key,
                     env=session_cfg.env,
-                    request_timeout_seconds=600.0,
-                    shutdown_timeout_seconds=15.0,
+                    request_timeout_seconds=systems.launcher.dsh_request_timeout_seconds,
+                    shutdown_timeout_seconds=systems.launcher.dsh_shutdown_timeout_seconds,
                 ) as harness:
                     run_res = harness.run(prompt, session_id=attempt["session_id"])
 

@@ -552,6 +552,7 @@ class ResearchDaemonServer:
 
     def __init__(self, state: ResearchDaemonState, port: int = 0) -> None:
         self.state = state
+        max_request_bytes = load_systems_config().daemon.max_request_bytes
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_args: object) -> None:
@@ -572,7 +573,7 @@ class ResearchDaemonServer:
                 except ValueError:
                     self.send_error(400)
                     return
-                if not 0 < length <= 524288:
+                if not 0 < length <= max_request_bytes:
                     self.send_error(413)
                     return
                 raw = self.rfile.read(length)

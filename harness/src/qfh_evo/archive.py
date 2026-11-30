@@ -156,7 +156,7 @@ class ShareInfoArchive:
             else load_systems_config().evaluator.max_feedback_bytes
         )
         self._log = log or get_event_log("qfh-evo-archive", "research")
-        self._feedback_warned: set[tuple[str, str]] = set()
+        self._feedback_warned: set[tuple[str, str, str]] = set()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.outbox_dir.mkdir(parents=True, exist_ok=True)
         self.feedback_dir.mkdir(parents=True, exist_ok=True)
@@ -1146,7 +1146,8 @@ class ShareInfoArchive:
         return restored
 
     def _ignore_feedback(self, name: str, digest: str, reason: str, **fields: Any) -> None:
-        key = (name, digest)
+        # One line per file content and reason: the runner polls, and a bad file stays put.
+        key = (name, digest, reason)
         if key in self._feedback_warned:
             return
         self._feedback_warned.add(key)

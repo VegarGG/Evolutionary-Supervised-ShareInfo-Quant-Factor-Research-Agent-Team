@@ -56,6 +56,10 @@ class CampaignLimits(_Frozen):
     ui_root_session_claims: int = Field(ge=0)
 
 
+class DaemonSettings(_Frozen):
+    max_request_bytes: int = Field(gt=0)
+
+
 class EvaluatorSettings(_Frozen):
     max_manifest_bytes: int = Field(gt=0)
     max_feedback_bytes: int = Field(gt=0)
@@ -74,12 +78,15 @@ class LauncherSettings(_Frozen):
     final_drain_timeout_seconds: float = Field(gt=0)
     feedback_wait_seconds: float = Field(ge=0)
     feedback_poll_seconds: float = Field(gt=0)
+    dsh_request_timeout_seconds: float = Field(gt=0)
+    dsh_shutdown_timeout_seconds: float = Field(gt=0)
 
 
 class SystemsConfig(_Frozen):
     version: str
     guard: GuardSettings
     campaign: CampaignLimits
+    daemon: DaemonSettings
     evaluator: EvaluatorSettings
     launcher: LauncherSettings
 

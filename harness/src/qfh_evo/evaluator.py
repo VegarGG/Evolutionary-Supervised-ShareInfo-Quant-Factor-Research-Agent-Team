@@ -333,7 +333,6 @@ class IndependentEvaluator:
         self._research_zone_dir = Path(full_snapshot_path).resolve().parent.parent / "research"
         self._paired_research: dict[str, bool] = {}
         self._lock_fd: int | None = None
-        self._lock_depth = 0
         self._evaluation_attempts: dict[str, int] = {}
         self._warned: set[tuple[str, str]] = set()
 
@@ -356,7 +355,6 @@ class IndependentEvaluator:
 
         self.ledger_path = self.owner_private_dir / "official_trial_ledger.sqlite3"
         self._init_ledger()
-        self._bind_fresh_ledger()
 
     @staticmethod
     def _atomic_write_bytes(path: Path, data: bytes) -> None:
@@ -554,26 +552,22 @@ class IndependentEvaluator:
         invalid = int(db.execute("SELECT COUNT(*) FROM invalid_manifests").fetchone()[0])
         return trials + invalid
 
-    def _bind_fresh_ledger(self) -> None:
-        """Bind a new, empty ledger at first use. A ledger with history is left as it is."""
-        with self._db() as db:
-            bound = db.execute("SELECT 1 FROM ledger_bindings LIMIT 1").fetchone()
-            if bound is None and self._ledger_in_use(db) == 0:
-                self._insert_binding(db, "first_use", "")
-
     def require_binding(self) -> dict[str, str]:
         """Refuse to continue a ledger bound to something else, or a used ledger bound to nothing.
 
-        Checked before any new outbox entry is touched, so a refused evaluator changes neither
-        the ledger nor the outbox.
+        Called with the lock held, before any new outbox entry is touched, so a refused
+        evaluator changes neither the ledger nor the outbox. A ledger is bound at its first
+        use. While it holds no record, nothing was measured under its binding, so a different
+        active configuration simply replaces that binding (the earlier row stays on file).
         """
         active = self._binding()
+        replaced: list[str] = []
         with self._db() as db:
             row = db.execute(
                 "SELECT binding_json FROM ledger_bindings ORDER BY seq DESC LIMIT 1"
             ).fetchone()
+            records = self._ledger_in_use(db)
             if row is None:
-                records = self._ledger_in_use(db)
                 if records == 0:
                     self._insert_binding(db, "first_use", "")
                     return active
@@ -582,9 +576,19 @@ class IndependentEvaluator:
                     "predates ledger bindings. The owner can bind it to the active snapshot, "
                     "protocol, epoch and metric code with --accept-binding"
                 )
-        recorded = json.loads(row["binding_json"])
-        changed = sorted(key for key, value in active.items() if recorded.get(key) != value)
-        if not changed:
+            recorded = json.loads(row["binding_json"])
+            changed = sorted(key for key, value in active.items() if recorded.get(key) != value)
+            if not changed:
+                return active
+            if records == 0:
+                self._insert_binding(
+                    db, "first_use", "replaces the binding of a ledger that held no record"
+                )
+                replaced = changed
+        if replaced:
+            self._log.warning(
+                "ledger_binding_replaced_while_empty", outcome="ok", changed_fields=replaced
+            )
             return active
         if set(changed) <= _REBINDABLE_BINDING_FIELDS:
             advice = "the owner can accept the changed metric code with --accept-binding"

@@ -250,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
             proc.wait()
         except KeyboardInterrupt:
             proc.terminate()
-            proc.wait(timeout=15.0)
+            proc.wait(timeout=load_systems_config().launcher.dsh_shutdown_timeout_seconds)
         return int(proc.returncode or 0)
 
 

@@ -45,6 +45,10 @@ campaign:
   # in one launch. The SDK runner registers its root session ids explicitly and allows none.
   ui_root_session_claims: 1
 
+daemon:
+  # Largest JSON body the research daemon reads for one tool call.
+  max_request_bytes: 524288
+
 evaluator:
   max_manifest_bytes: 262144
   max_feedback_bytes: 65536
@@ -70,3 +74,6 @@ launcher:
   # How long the runner waits for released feedback after a generation publishes.
   feedback_wait_seconds: 120.0
   feedback_poll_seconds: 0.05
+  # The DSH process: the longest one model request may take, and how long it gets to stop.
+  dsh_request_timeout_seconds: 600.0
+  dsh_shutdown_timeout_seconds: 15.0
