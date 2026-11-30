@@ -6,32 +6,66 @@ Current development authority: `docs/harness/PLAN.md`, approved by the owner on
 QFR specifications. Preserve them and their evidence. Decision log: docs/decisions.md.
 
 ## Approved harness work
-- **Stage A Evolutionary Overhaul (November 26–27)**: Following the owner's
-  graceful pause of `formula-matrix-20261126` (preserved at tag
+- **Stage A Evolutionary Overhaul (November 26–27) and post-review hardening
+  (November 30)**: Following the owner's graceful pause of
+  `formula-matrix-20261126` (preserved at tag
   `archive/formula-matrix-paused-2026-11-26` and `harness/archive/`), the owner
-  authorized Stage A development and a **CNY 50.00** Stage A sublimit inside the
-  original ¥200.00 cumulative ledger:
+  authorized Stage A development and a Stage A sublimit inside the original
+  ¥200.00 cumulative ledger. The sublimit started at CNY 50.00 and the owner
+  amended it to **CNY 65.00** on 27 November:
   1. Bounded `W0` Research Workbench (`BoundedWorkbench`) with protocol-locked
      settings, quota caps, and coarsened/banded diagnostics; strict pull-only
-     `IndependentEvaluator` over `W1/W2/W3` releasing enum verdicts/flags only.
-  2. Dual cached datasets (`csi300_s1` 30-stock CSI300 subset and `cn_etf_e1`
-     20-sector free public Chinese ETF cache) plus `RiceQuantEtfConnector` and
-     `IfindEtfConnector` for live exit-gate/deployment use.
+     `IndependentEvaluator` releasing enum verdicts/flags only. Routine polling
+     covers `W1` development and `W2` confirmation. `W3` opens only through an
+     owner unlock record for a confirmed candidate.
+  2. Dual cached datasets, both frozen: `csi300_s1` (30-stock CSI300 subset
+     from the `chenditc/investment_data` Qlib archive) and `cn_etf_e1` (20
+     industry ETFs from the public Tencent feed, `public_tencent`). `cn_etf_e1`
+     is a historical Stage A artifact only: its price adjustment is wrong for
+     three dividend-paying funds, its `$vwap` and `$amount` are synthetic and
+     its universe is a hand-written list. New data needs a new dataset id.
+     `RiceQuantEtfConnector` and `IfindEtfConnector` exist for live
+     exit-gate/deployment use and have never met a live response.
   3. Heterogeneous DSH role routing (`configs/evo/roles.yaml`): `glm_hetero`
      default (`glm-5.4` Orchestrator & Critic + `glm-5.3-flash` Workers) plus
      dual-transport `deepseek_glm_hybrid` (`glm-5.4` Orchestrator & Critic +
      `deepseek-flash` Workers over Anthropic Messages) and `deepseek_hetero`
      (`deepseek-v4-pro` + `deepseek-flash`).
   4. Completed dual-profile offline smoke (`glm_hetero` +
-     `deepseek_glm_hybrid`) and seven live Stage A runs (`388/390` settled, `1`
-     clean `HTTP_500` pre-HTTP abort at ¥0, `1` preserved `unknown` stream
-     reset; `32.087843 CNY` used/reserved of `50.00 CNY`). Verified live DeepSeek
-     API balance delta for all three `deepseek_glm_hybrid` runs (`186` calls):
-     `1.44 CNY` (`71.77 -> 70.33 CNY`). Current shared ledger (`928` rows, `0`
-     pending): `134.290180 CNY` accounted, `14.633400 CNY` reserved,
-     `51.076420 CNY` unreserved. Full `glm_hetero` evidence in
-     `docs/harness/STAGE_A_EVOLUTION_2026-11-26.md`. Do not run further paid
-     campaigns without explicit owner direction.
+     `deepseek_glm_hybrid`) and **11 live Stage A runs**, 7 before and 4 after
+     the PR #22 review fixes: `697/699` calls settled, `1` preserved `unknown`
+     stream reset, and `1` call recorded as `aborted_pre_http` at ¥0 although
+     it was dispatched and answered with HTTP 500. `59.078753 CNY` is
+     used/reserved of the `65.00 CNY` Stage A sublimit, `5.921247 CNY` remains.
+     Verified live DeepSeek API balance delta for all five
+     `deepseek_glm_hybrid` runs: `2.05 CNY` (`71.77 -> 70.33 -> 69.72 CNY`).
+     Current shared ledger (`1,237` rows, `0` pending): `161.281090 CNY`
+     accounted, `14.633400 CNY` reserved, `24.085510 CNY` unreserved. Evidence
+     and corrections: `docs/harness/STAGE_A_FINAL_REPORT_2026-11-27.md`. Earlier
+     architecture record: `docs/harness/STAGE_A_EVOLUTION_2026-11-26.md`. Do not
+     run further paid campaigns without explicit owner direction.
+  5. Holdout hygiene (30 November): Stage A computed the `W3` window
+     `2025-12-01..2026-10-30` into owner-private files for all 29 published
+     candidates, and a tracked report disclosed two of those values until
+     they were removed. That window is retired from future confirmatory
+     claims. Never copy a `W3` value from `eval_owner_private/` into a tracked
+     file, a prompt or a configuration. The Stage A `W1`/`W2` values in the
+     reports are spent looks: never use them to choose Stage B candidates,
+     operators or prompts.
+  6. Systems rules since the 30 November hardening (`docs/decisions.md`,
+     "Post-Stage-A systems hardening"; limits in `configs/evo/systems.yaml`).
+     A live Stage A request is admitted only under an append-only owner
+     authority record in the shared ledger, which names the providers and the
+     sublimit. `python -m qfh_evo.guard authorize-stage-a` writes one and is an
+     owner action: never run it without the owner's verbatim instruction.
+     Before this date the Stage A guard did not consult the provider-admission
+     records. `--sublimit-cny` can only tighten the recorded sublimit. Live SDK
+     and UI modes open the existing `campaign/spend.sqlite3` and never create
+     one. A campaign starts through the paired launcher (`just harness-evo`),
+     which supervises the evaluator and stops the campaign when it dies. The
+     evaluator's official ledger is bound to its snapshot pair, protocol,
+     epoch and `qfr_core` source digest. Re-binding is an explicit owner
+     action (`--accept-binding`).
 - **Owner paused prior formula-matrix trials** on November 26 at 21:27 New York.
   The last Flash request settled and both GLM 5.4 formula-matrix arms remain
   unstarted and archived.

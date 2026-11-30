@@ -4,10 +4,12 @@
 
 Run Stage A commands from the repository root (`uv sync --project harness --locked` installs `qfr-core`, `qfr-eval`, and DSH):
 
-- **Research runner (`W0` only)**: `just harness-evo --dataset csi300_s1 --campaign-id my-run --generations 3` (`python -m qfh_evo.runner`)
-- **Independent evaluator** runs development and eligible confirmation evaluations in a separate process. Use `just harness-evo-eval --dataset csi300_s1 --campaign-id my-run --daemon`. An explicit `--owner-unlock` record binds the separate holdout operation to a confirmed candidate and its evidence digest.
-- **Paired operator launcher**: `PYTHONPATH=harness/src .qfh-private/venv/bin/python harness/scripts/run_evo_with_eval_daemon.py --dataset csi300_s1 --campaign-id my-run --generations 3`
-- **Interactive Stage A Research UI (`W0` only)**: `just harness-research-ui --private .qfh-private --dataset csi300_s1 --install-plugin` (`python -m qfh_evo.ui`)
+- **Campaign (research runner with its supervised evaluator)**: `just harness-evo --dataset csi300_s2 --campaign-id my-run --generations 3`. This is an alias of `just harness-evo-paired` (`harness/scripts/run_evo_with_eval_daemon.py`). The launcher checks spend authority, credentials and the dataset before anything starts, waits until the evaluator reports ready, stops the campaign when the evaluator dies, and always ends with one `--once` drain. Exit codes: `0` complete, `1` incomplete or failed, `2` refused before research started.
+- **Research runner alone (`W0` only, for debugging the research side)**: `just harness-evo-research-only --dataset csi300_s2 --campaign-id my-run --generations 3` (`python -m qfh_evo.runner`). Publications stay pending until an evaluator processes them.
+- **Independent evaluator** runs development and eligible confirmation evaluations in a separate process. Use `just harness-evo-eval --dataset csi300_s1 --campaign-id my-run --daemon`. An explicit `--owner-unlock` record binds the separate holdout operation to a confirmed candidate and its evidence digest. `--accept-binding "<reason>"` is the owner action that binds the official ledger to changed metric code, or binds a ledger written before ledger bindings existed.
+- **Interactive Stage A Research UI (`W0` only)**: `just harness-research-ui --private .qfh-private --dataset csi300_s1 --install-plugin` (`python -m qfh_evo.ui`). It uses the same guard configuration as the campaign runner. `--dry-run` reads no credential and opens no ledger.
+- **Offline smoke**: `just harness-evo-smoke` (real DSH binary, scripted models, synthetic data, no spend).
+- **Stage A spend controls**: `just harness-evo-spend status --ledger .qfh-private/campaign/spend.sqlite3` is read-only. `just harness-evo-spend authorize-stage-a` is the owner action described below.
 
 The evaluator reads promoted factors from `promoted_library/<dataset>.json` under the
 private root or from `--promoted-library`. The JSON contains `protocol_id`,
@@ -24,6 +26,47 @@ Research feedback reports the W1 result. The decision record describes the
 
 Use `python -m qfh_evo.calibration --help` for the seeded W0-only placebo and
 planted-signal checks. The native offline smoke builds its own disposable panel.
+
+### Operating rules since 30 November 2026
+
+The [systems hardening record](../docs/decisions.md#2026-11-30--post-stage-a-systems-hardening)
+gives the reasons. The limits are in `configs/evo/systems.yaml`.
+
+**Spend authority.** A live request is admitted only under an owner record in the shared
+ledger. The newest provider-admission record in `.qfh-private/campaign/spend.sqlite3` admits
+no provider, and one Stage A call has an unknown charge, so every live run is refused until
+the owner records a Stage A authority that names the providers and acknowledges that call:
+
+```sh
+just harness-evo-spend status --ledger .qfh-private/campaign/spend.sqlite3
+just harness-evo-spend authorize-stage-a --ledger .qfh-private/campaign/spend.sqlite3 \
+  --providers glm_coding,deepseek --sublimit-cny 65 \
+  --authority "<the owner's instruction, verbatim>" \
+  --acknowledge-call <id listed under stage_a_blocking_call_ids>
+```
+
+The record is appended and nothing in the ledger is updated or reset. Only the owner decides
+to write one. `--sublimit-cny` on a launch can only tighten the recorded sublimit. Live modes
+open the existing ledger and never create one, so a wrong `--private` path stops the launch.
+A later unknown charge, or a charge above its reservation, blocks dispatch again until a new
+authority record acknowledges that call.
+
+**Evaluator.** One evaluator at a time holds `eval_owner_private/evaluator.lock`. An outbox
+entry that fails the manifest contract is recorded, answered with `invalid_manifest` and
+moved to `eval_owner_private/quarantine/`. The official ledger is bound to its snapshot pair,
+protocol, epoch and `qfr_core` source digest. An evaluator with another binding refuses to
+continue it. A campaign folder from before this date holds trials without a binding, so
+resuming one needs `--accept-binding`. The daemon's log is `eval_owner_private/evaluator.log`.
+
+**Campaigns.** A generation that ended incomplete or failed is retried under a new session
+id when the same campaign id is launched again. The summary in `CAMPAIGN_SUMMARY.json` lists
+every attempt. Campaign folders written before this date still hold a copy of the real GLM
+key in `dsh-home/.credentials.yaml`. New launches write only the guard's loopback key there.
+
+**Dataset builds.** A build needs bars from `W0.start` to `W3.end` for every symbol.
+`max_missing_sessions_per_symbol` is the explicit allowance for gaps. It defaults to zero and
+is recorded with the gaps in the full snapshot's manifest. `csi300_s1` and `cn_etf_e1` are
+frozen, and their builders refuse those ids.
 
 Historical prototype logs below reference archived scripts (`start_research_ui.py`, etc.) preserved under `harness/archive/scripts/`.
 

@@ -1,6 +1,8 @@
 # Stage A Self-Evolving Orchestrator–Worker Quant Factor Research Framework (2026-11-26)
 
-> **Owner Hygiene Note:** Section 4.4 summarizes aggregate validation outcomes across windows strictly for operator review. Per Invariant 6, `W3` holdout metrics live exclusively in `eval_owner_private/` and must never be copied into research prompts or configurations.
+> **Owner Hygiene Note (revised 2026-11-30):** Section 4.4 summarizes validation outcomes for operator review. Until 2026-11-30 its table also carried a `Sealed W3` column with holdout values for two candidates. The research agents never received those values, but this tracked file disclosed them to every person and coding session that read it. The column is removed, and the window `2025-12-01..2026-10-30` is retired from future confirmatory claims (see the [decision record](../decisions.md#retired-holdout-window-and-frozen-cn_etf_e1)). `W3` holdout metrics belong in `eval_owner_private/` only. Never copy them into a tracked file, a research prompt or a configuration.
+>
+> **Status on 2026-11-30:** This document is the record as of 2026-11-26: four live runs and a CNY 50.00 Stage A sublimit. The [final report](STAGE_A_FINAL_REPORT_2026-11-27.md) holds the later figures (11 runs, CNY 65.00 sublimit), the dataset provenance and the corrections from the two post-Stage-A reviews. The commands in Section 6 are superseded by [harness/README.md](../../harness/README.md): a campaign now starts together with its evaluator, and a live run needs a recorded Stage A spend authority.
 
 ## 1. Summary & Architectural Overhaul
 
@@ -72,12 +74,14 @@ Across all four live Stage A runs, **203 of 204 API requests settled cleanly (99
 - **Generation 1 (`explore`)**: Discovered 20-day smoothed sector overextension reversal `cand_0003 = Rank(-EMA(Pct($close, 20), 5))` (`h = 20`, `W0` signed RankIC `+0.094`, `NW t = 2.1`, turnover `0.10`, `w0_fitness = 1.3627`). Approved by Critic; `IndependentEvaluator` tested it on 2024 `W1` (which includes the Sept 2024 stimulus rally where beaten-down high-beta sectors surged and reversed regime behavior) and returned enum feedback `tier = rejected`, `flags = [LOW_MONOTONICITY, SIGN_MISMATCH]`.
 - **Generation 3 (`explore` + `crossover`)**: Responding to `cand_0003`'s out-of-sample `SIGN_MISMATCH`, workers discovered 40-day smoothed sector low-volatility `cand_0005 = Rank(-EMA(Std($ret, 40), 20))` (`W0` signed RankIC `+0.104`, turnover `0.01`, `w0_fitness = 1.4630`) and executed **two-parent genetic crossover** (`parent_ids = ["cand_0003", "cand_0005"]`) to form `cand_0007 = (Zscore(-EMA(Pct($close, 20), 5)) + Zscore(-EMA(Std($ret, 40), 20)))` (`W0` signed RankIC `+0.137`, `4/4` positive blocks, turnover `0.08`, `w0_fitness = 1.8365`). While `cand_0007` lifted 2024 `W1` signed RankIC back into positive territory (`+0.0148` at 20d, `+0.0689` at 10d), `IndependentEvaluator` properly held the line (`rejected`) because 2025 `W2` growth-sector momentum inverted defensive factors—demonstrating that the firewall prevents bear-market `W0` winners from sneaking into deployment without surviving out-of-sample regime shifts.
 
-### 4.4 Owner-Only Validation & Sealed Holdout Summary (Operator Eyes Only)
+### 4.4 Owner-Only Validation Summary (`W1` and `W2`, Operator Eyes Only)
 
-| Campaign / Candidate | Canonical `qfr-dsl/1` Expression | `W0` (2022–23) Signed RankIC | `W1` (2024) Signed RankIC / Ref Sharpe | `W2` (2025) Signed RankIC / Ref Sharpe | Sealed `W3` (2025-12..2026-10) Signed RankIC | Released Tier |
-|---|---|---:|---:|---:|---:|---|
-| `csi300-s1` / `cand_0006` | `Rank((-Mean((($high-$low)/$close),20)))` | `+0.047` | **`+0.1245`** (IR `0.40`, Sharpe `1.16`) | `+0.0328` (Size-neut `+0.100`, Sharpe `1.44`) | **`+0.1401`** (IR `0.40`, NW $t$ `1.56`) | **`w1_pass`** |
-| `etf-e1-v2` / `cand_0007` | `(Zscore((-EMA(Pct($close,20),5)))+Zscore((-EMA(Std($ret,40),20))))` | `+0.137` | `+0.0148` (10d `+0.0689`, Sharpe `1.49`) | `-0.0589` | `+0.0377` | `rejected` |
+*Redaction, 2026-11-30: this table had a seventh column, `Sealed W3 (2025-12..2026-10) Signed RankIC`, with holdout values for the two candidates below. The column is removed so that no candidate-linked `W3` value is carried in the tracked tree. The owner-private evidence files of the two campaigns keep the values. Earlier commits of the Stage A branch still contain the column, so the branch has to be squash-merged or rewritten to keep it out of the history of `main`.*
+
+| Campaign / Candidate | Canonical `qfr-dsl/1` Expression | `W0` (2022–23) Signed RankIC | `W1` (2024) Signed RankIC / Ref Sharpe | `W2` (2025) Signed RankIC / Ref Sharpe | Released Tier |
+|---|---|---:|---:|---:|---|
+| `csi300-s1` / `cand_0006` | `Rank((-Mean((($high-$low)/$close),20)))` | `+0.047` | **`+0.1245`** (IR `0.40`, Sharpe `1.16`) | `+0.0328` (Size-neut `+0.100`, Sharpe `1.44`) | **`w1_pass`** |
+| `etf-e1-v2` / `cand_0007` | `(Zscore((-EMA(Pct($close,20),5)))+Zscore((-EMA(Std($ret,40),20))))` | `+0.137` | `+0.0148` (10d `+0.0689`, Sharpe `1.49`) | `-0.0589` | `rejected` |
 
 ---
 

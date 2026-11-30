@@ -1206,3 +1206,248 @@ The 20-session control reached confirmation in 41 of 100 searches with these
 settings. The one-session null passed in 7 of 100, so these results do not
 establish a 5% search-level false-positive bound. Power on a fresh market epoch
 remains unmeasured.
+
+## 2026-11-30 — Post-Stage-A systems hardening
+
+Two independent reviews of PR #22 found twelve defects in the local systems code
+of Stage A: spend authority, the SQLite and file hand-off between research and
+the evaluator, daemon access control, the web and command-line entry points, the
+dataset builders and the tracked documents. This entry records the choices made
+while fixing them. The remediation entry above covers the gates, the screening
+and the persona prompts. Every limit introduced here is in
+`configs/evo/systems.yaml`. The work made no paid call and no market-data
+request, and it changed nothing under `.qfh-private/`.
+
+### Retired holdout window and frozen `cn_etf_e1`
+
+During Stage A the evaluator computed the `W3` window, 2025-12-01 to
+2026-10-30, for every published candidate, whatever its `W1` and `W2` outcome.
+The results are stored under `W3_HOLDOUT_OWNER_ONLY` in all 29 owner-private
+evidence files of the 11 runs. No value was released to research. The `W3`
+values of two candidates from the runs before the review fixes,
+`stage-a-csi300-s1-3gen` / `cand_0006` and `stage-a-etf-e1-3gen-v2` /
+`cand_0007`, were also written into the tracked
+`docs/harness/STAGE_A_EVOLUTION_2026-11-26.md`, where every person and coding
+session could read them.
+
+The window 2025-12-01 to 2026-10-30 is retired from future confirmatory claims.
+No future confirmatory claim may rest on it, for any candidate or factor family.
+The choice of a fresh confirmatory epoch for Stage B stays open, as the entry
+above says. The column with the two values is removed from the tracked document,
+and the final report no longer says that `W3` was not evaluated. Earlier commits
+of the PR #22 branch still contain the column, so the branch has to be
+squash-merged, or its history rewritten by the owner, to keep the values out of
+the history of `main`. The owner-private evidence files are unchanged.
+
+`cn_etf_e1` is frozen as a historical Stage A artifact only. It was built from
+the public Tencent feed. Its price adjustment is wrong for three dividend-paying
+funds, its `$vwap` and `$amount` are synthetic, and its universe is a
+hand-written list (final report, Section 2.3). It is not rebuilt, the builder
+refuses its id, and corrected ETF data gets a new dataset id. `csi300_s1` stays
+frozen as well. The `W1` and `W2` values printed in the Stage A reports are
+spent looks at those windows and are not used to choose Stage B candidates,
+operators or prompts.
+
+### Spend authority
+
+The Stage A guard ran its own checks and never consulted the ledger's
+provider-admission records. The newest admission record admitted no provider
+while all 699 Stage A calls were dispatched, and the amendment from 50 to 65 CNY
+existed only in `configs/evo/roles.yaml`. The owner authorized those runs. The
+ledger could neither show that authority nor enforce it.
+
+- A Stage A request is admitted only for a provider that the newest
+  provider-admission record allows, or that a newer Stage A authority record
+  allows. An authority record names the providers, the sublimit, the owner's
+  instruction verbatim and the call ids the owner acknowledges. Each record is a
+  new revision in the ledger's `config` table. Earlier revisions stay, and a
+  provider-admission record written later, such as a pause, takes precedence
+  again.
+- An unresolved `unknown` charge, or a call whose charge exceeded its
+  reservation, blocks further Stage A dispatch until an authority record
+  acknowledges that call by its id. There is no blanket acknowledgement.
+- The effective sublimit is the smallest of the configured value, the recorded
+  authority and the caller's `--sublimit-cny`. A caller can only tighten it.
+- Live SDK and UI modes open the existing `campaign/spend.sqlite3` and never
+  create one, so a new `--private` path cannot restart the 200 CNY accounting
+  next to real credentials. Only the scripted offline mode creates a ledger, and
+  that synthetic ledger may not sit at the canonical path.
+- `python -m qfh_evo.guard status` reads the controls, and
+  `authorize-stage-a` appends an authority record. Recording is an owner action.
+  This work did not touch the live ledger, so every live run is refused until
+  the owner records an authority.
+
+### Guard dispatch and accounting
+
+- The loopback HTTP server and the in-process entry point share one relay
+  implementation, tested over real loopback sockets.
+- A reservation assumes one input token per byte of the wire body plus an
+  allowance for provider-side rendering, and the capped `max_tokens` for the
+  output. A charge above its reservation is recorded and blocks further
+  dispatch, as above.
+- A stream is settled only when it ends with the complete, non-error terminal
+  sequence of its protocol. A `null` usage detail field is read as absent.
+- States after dispatch: a connection that never reached the provider is
+  `aborted_pre_http` at zero charge and may be retried. A provider refusal with
+  a 4xx status other than 408 is `rejected_upstream` at zero charge. Every 5xx,
+  408 or broken provider stream is `unknown`, and the reservation is kept.
+  Calling a 5xx `unknown` can overstate exposure. That is the safe side for a
+  budget. A client that disconnects does not stop accounting: the guard reads
+  the provider's stream to its end and settles the actual charge.
+- A request that meets the concurrency cap waits in a bounded queue before it is
+  refused.
+- At guard start, a `pending` row whose process is gone, or that is older than
+  the configured age, becomes `unknown` and keeps its reservation.
+- The web UI and the SDK runner build the guard from one function: the Stage A
+  tool allowlist, the active profile's models only, a sanitized child
+  environment and pinned loopback URLs. The DSH credential store receives only
+  the guard's loopback key. A dry run reads no credential and opens no ledger.
+  Campaign folders written before this change still hold a copy of the real GLM
+  key in `dsh-home/.credentials.yaml` until the owner deletes them.
+
+### Publication and the evaluator boundary
+
+- Publication has two phases. One SQLite transaction checks every id, every
+  approval and both publish caps and commits the exact manifest bytes with their
+  hash. Then each outbox file is written through a temporary file and a rename.
+  One bad id publishes nothing. A committed publication without its file is
+  restored at the next start or publish.
+- The evaluator checks every outbox entry against a strict contract before it
+  evaluates anything: a `cand_NNNN.json` name that matches the candidate id, a
+  regular file inside the outbox under a size cap, the manifest schema, the
+  recomputed canonical AST hash, `expected_sign`, a `horizon_days` that the
+  protocol lists, the protocol id and version, and a research snapshot that is
+  the one cut from the evaluator's full snapshot.
+- An entry that fails is recorded, answered and quarantined, in that order, so
+  a crash between two steps repeats safely. The record goes to a separate
+  `invalid_manifests` table. An invalid manifest is not an official trial and
+  does not enter the trial counts. The answer is an enum-only `invalid_manifest`
+  report, which the archive accepts for a published candidate without a protocol
+  match, because a manifest with a wrong protocol is one of the cases it
+  reports.
+- A candidate id gets one terminal verdict. A later manifest for the same id is
+  quarantined, and the first verdict stands.
+- One evaluator at a time holds `evaluator.lock` in an owner-private directory.
+- An unexpected evaluation error leaves the manifest in the outbox and is
+  recorded. The same process retries it a configured number of times and then
+  leaves it for the next start, so one failing manifest cannot spin the daemon
+  or end the campaign's evaluation.
+- Manifests are validated, not authenticated. The agents cannot write files, but
+  another process running as the same user could place a well-formed manifest in
+  the outbox. Authentication needs a key or a read-only archive export outside
+  the research side and is left for the OS-level separation of Stage B.
+
+### Ledger bindings
+
+The evaluator code version now covers the evaluator module, the wire contract,
+every `qfr_core` source file and the diagnostic-flag settings. `qfr_core` is
+installed editable, so its package version alone did not change when a metric
+was edited.
+
+The official trial ledger is bound to the full snapshot id, the research
+snapshot id, the protocol id, version and hash, the epoch id and hash, and the
+`qfr_core` source digest. The binding is written under the lock at the first
+use. An evaluator with a different binding refuses to continue the ledger.
+
+- A ledger that holds no record measured nothing under its binding, so a
+  different configuration replaces the binding there. The earlier row stays on
+  file.
+- On a ledger with records, only a changed `qfr_core` digest can be accepted,
+  through `--accept-binding "<reason>"`, an owner action that appends a binding
+  with the reason. Different data, protocol or epoch needs a new campaign
+  folder.
+- A ledger with records and no binding predates this change and is refused
+  until the owner binds it the same way. The Stage A campaign ledgers that
+  hold trials are in that state.
+- Without a pinned research snapshot id, a manifest's research snapshot must sit
+  in the research zone beside the full snapshot and name it as its parent. When
+  neither source exists the evaluator refuses to start.
+
+### Supervised launch
+
+`just harness-evo` is now the paired launch. It was the research runner alone,
+and a campaign started that way had no evaluator unless the operator started
+one separately. The runner alone is `just harness-evo-research-only`.
+
+- The launcher checks spend authority, credentials and the dataset before any
+  process starts, so a refused launch leaves no campaign folder.
+- Research starts only after the evaluator reports ready. The evaluator writes a
+  status file into the feedback directory with its process id, state and code
+  version, and nothing else, so the research side learns liveness and no result.
+- The launcher probes the evaluator before each generation. When the evaluator
+  has died, the campaign stops before the next generation spends anything, and
+  the generation is recorded as incomplete.
+- The final `--once` drain always runs, also after an error.
+- The evaluator child gets an environment without model credentials. Its log
+  goes to `eval_owner_private/evaluator.log`.
+- Generation attempts are an append-only journal. A generation that ended
+  incomplete or failed is retried under a new session id, and a completed one is
+  refused.
+
+### Daemon sessions, reviews and archive checks
+
+- The research daemon serves registered sessions only. The SDK runner registers
+  its root session explicitly. The web UI cannot know the session id that DSH
+  will create, so it may claim a configured number of root slots, one by
+  default.
+- Each role has a fixed operation list. The orchestrator plans, spawns and
+  publishes. A factor worker evaluates and submits. A critic reviews. No session
+  can both submit a candidate and review it.
+- Reviews are rows in an append-only table with the reviewer's session id, actor
+  and role. A review cannot change once its candidate is published.
+- `add_candidate` checks inside its write transaction that the behavioral
+  fingerprint is below the protocol's near-duplicate threshold against every
+  committed candidate, and that the parents fit the operator: none for
+  `explore`, one for `mutation`, `repair` and `simplify`, two distinct ones for
+  `crossover`. The threshold is a parameter, so a caller without a protocol
+  skips that check and nothing else.
+- Identical concurrent `W0` requests share one claim. A claim left `pending` by a
+  dead process is closed as `abandoned` at the next start and keeps counting
+  toward the quotas.
+- Generations, subagents, published candidates and free `validate_dsl` calls
+  have campaign caps.
+
+### Dataset builds
+
+- Every build needs bars on or before `W0.start` and on or after `W3.end`, and
+  the CSI builder needs an explicit `W3.end` for every build. The ETF builder no
+  longer falls back to a fixed date.
+- Each symbol must cover the trading calendar inside its required intervals
+  between `W0.start` and `W3.end`. For an ETF, a session without a vendor bar is
+  missing, because the vendors record no suspension state. For a stock, a
+  session outside its first and last traded bar is missing, and a session inside
+  that span without a close is a suspension that the archive recorded.
+- `max_missing_sessions_per_symbol` is the explicit allowance and defaults to
+  zero, so a build with any gap stops until the operator accepts it. Accepted
+  gaps are written to the full snapshot's manifest only.
+- The ETF bundle cache is content-addressed, and the manifest replace is the
+  commit point. A failed fetch cannot damage the last good bundle, and
+  superseded bundle files are kept. A cache written under the earlier fixed
+  file name still loads.
+- The ETF snapshot's `archive_sha256` is the bundle's content hash, so fetching
+  the same bars again keeps the snapshot identity. It was the hash of a manifest
+  that included the fetch time.
+- A snapshot pair is reused only when it is a verified research and full pair
+  with the requested content hash, warm-up, benchmark, allowance and windows. A
+  pair that cannot be read is reported with its dataset id and rebuilt. The
+  silent `except Exception: pass` is gone.
+- Vendor rows are complete or refused: finite positive and consistent OHLC,
+  finite non-negative volume and trade value, no duplicate, no bar outside the
+  request, every requested symbol present, and an adjusted close for exactly
+  the raw bars. An iFinD row with no price and no volume counts as an absent
+  bar. Transport errors are raised without their cause, so a credential header
+  cannot appear in a message.
+- The parsers and the stricter checks have met no live vendor response, and the
+  iFinD adjustment parameters are still unverified against the vendor's
+  documentation. The total-return adjustment arithmetic is unchanged by this
+  entry.
+
+### Checks
+
+Offline only: 234 harness tests, 77 dataset builder tests,
+948 repository tests outside the database and deployment suites, the
+dual-profile native smoke, ruff, mypy, the import contracts and the license
+check. The smoke now asserts that no publication is left pending and that every
+published candidate holds a terminal official tier. The `just` targets were not
+executed in the cloud container that produced this work, because `just` is not
+installed there. Their commands were run directly.
