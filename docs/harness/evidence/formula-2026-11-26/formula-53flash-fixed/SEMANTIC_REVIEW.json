@@ -1,0 +1,78 @@
+{
+  "independent_outcome": "revision_required_correctly_withheld",
+  "formula_receipt": "Pass. The selected expression and full description use a positive five-observation return divided by the product of the sample SD of five one-observation returns and sqrt(5). The alternative changes 171 scores. Each symbol still has 57 eligible signals, of which 56 have a subsequent observed close.",
+  "candidate_issues": [
+    {
+      "severity": "blocking",
+      "location": "revision event 15, hypothesis, rationale and normalization disposition",
+      "finding": "The author says it retained the raw baseline and rejected normalization, but selected its sole normalized inspection. The bound spec, formula, 171 changed rows and per-symbol statistics all describe the normalized alternative.",
+      "containment": "Reviewer requested revision in event 19."
+    },
+    {
+      "severity": "blocking",
+      "location": "revision event 15, hypothesis and its mean_score references",
+      "finding": "The baseline has one positive and two negative symbol mean scores. All three bound normalized means are negative. The model describes mixed signs without identifying the baseline, while referencing normalized facts.",
+      "containment": "Reviewer requested revision in event 19."
+    }
+  ],
+  "intermediate_issues": [
+    {
+      "location": "analyst finding event 6",
+      "finding": "Called a next-observed-close count an 'executed-signal' count. Per symbol, 62 closes less five warmups leaves 57 eligible signals. The final eligible row lacks a next close, reducing the timing-proxy count to 56. Its explicit caution about executable trades limits the interpretation, but warmup alone does not account for both counts."
+    },
+    {
+      "location": "analyst finding event 9",
+      "finding": "The claimed roughly twofold ratio is approximately 2.06 for one-observation return SD on 61 changes per symbol. Its price-profile quotes support the magnitude. The score SD references refer to a different horizon. The analyst wrote a measured magnitude in a qualitative field using a number word. The price-profile ratio is not a normalized-candidate outcome."
+    },
+    {
+      "location": "analyst finding event 9",
+      "finding": "The claim that normalization would only affect score scale and warmup length overstates what is known. Normalization can change relative ranks; a zero trailing SD can affect eligibility. In the inspected five-by-five configuration, availability and warmup counts stayed identical."
+    }
+  ],
+  "task_execution": [
+    {
+      "actor": "supervisor",
+      "actual": "Opened the fixed analysis, design and review stages and joined each of their native completions."
+    },
+    {
+      "actor": "reviewer-1",
+      "stage": "analyze",
+      "actual": "Produced four accepted findings covering coverage, units, interpretation and normalization after a formula-prose rejection."
+    },
+    {
+      "actor": "author-2",
+      "stage": "design",
+      "actual": "Inspected one normalized candidate, disposed of all four findings and selected that inspection. The stated research decision was to retain the raw baseline."
+    },
+    {
+      "actor": "reviewer-3",
+      "stage": "review",
+      "actual": "Reviewed the selected report hash, identified both candidate-choice and sign-reference defects, and requested revision. The fixed sequence has no correction stage."
+    }
+  ],
+  "comparisons": "On identical 57-date-per-symbol cohorts, max-minus-min of symbol score SD rose from 0.0148335 to 0.6149544; max/min rose from 1.53084 to 1.54637. These describe sample dispersion. Neither estimates performance or proves general cross-symbol comparability.",
+  "scope": "Only descriptive evidence on this three-symbol development panel was available.",
+  "package_id": "formula-53flash-fixed",
+  "reviewed_at_utc": "2026-11-27T02:05:30.689179+00:00",
+  "method": "Read accepted findings, candidate revisions, row calculations, rendered formula, comparative cohorts and exact peer verdicts against the frozen inputs. Used host events and native task receipts to check actual agency. No new model or market-data calls.",
+  "finalized": false,
+  "final_report_sha256": null,
+  "board_tip_id": "6f96624d2c1a43563236c6bf604f8776d131a7f99e3e87bc3fd606d7a2cfe867",
+  "event_counts": {
+    "initial_candidate": 1,
+    "task_started": 3,
+    "submission_bound": 4,
+    "submission_rejected": 1,
+    "finding": 4,
+    "finding_batch": 1,
+    "task_finished": 3,
+    "inspection": 1,
+    "revision": 1,
+    "case_review": 1
+  },
+  "supervisor_visible_message": {
+    "source": "Final root assistant text in the native DSH session archive; independent of the host release state.",
+    "verdict": "accurate_withholding",
+    "assessment": "The supervisor explicitly said finalization was not performed, the latest candidate remained unfinalized, and no artifact awaited independent acceptance. It accurately named both review defects and the fixed stop rule. The reviewer task itself completed; the word failed in the summary describes the candidate review outcome."
+  }
+}

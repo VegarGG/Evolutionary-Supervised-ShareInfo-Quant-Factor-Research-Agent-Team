@@ -1,0 +1,79 @@
+version: '1'
+# Systems plumbing limits for the Stage A qfh_evo harness (docs/decisions.md, 2026-11-30).
+# Model routing, prices, the Stage A sublimit and the W0 worker/generation quotas stay in
+# roles.yaml. This file holds the spend-guard, daemon, evaluator-boundary and launcher limits.
+
+guard:
+  max_request_bytes: 1048576
+  upstream_timeout_seconds: 300.0
+  upstream_connect_timeout_seconds: 15.0
+  # One delay per attempt. Only connection failures before any request byte is sent are retried.
+  connect_retry_delays_seconds: [0.0, 1.5, 4.0]
+  # A request that meets the concurrency cap waits in a bounded queue before it is refused.
+  concurrency_wait_seconds: 45.0
+  concurrency_wait_queue: 8
+  concurrency_poll_seconds: 0.25
+  # A pending row whose guard process is gone, or that is older than this, becomes `unknown`
+  # at the next guard start. Its reservation stays counted.
+  stale_pending_seconds: 1800.0
+  error_body_bytes: 8192
+  reservation:
+    # Worst case for byte-level tokenizers: one input token per UTF-8 byte of the wire body,
+    # plus an allowance for provider-side chat-template and tool rendering.
+    input_tokens_per_byte: 1.0
+    input_overhead_tokens: 2048
+    input_floor_tokens: 4096
+    output_floor_tokens: 256
+
+campaign:
+  # The W0 evaluation quotas (worker, generation and campaign) stay in roles.yaml.
+  max_generations: 6
+  max_subagents_per_generation: 6
+  max_subagents_total: 24
+  # validate_dsl costs no W0 quota, but each call still runs the expression on the W0 panel.
+  max_validate_calls_per_worker: 40
+  max_validate_calls_per_generation: 160
+  max_published_per_generation: 6
+  max_published_total: 18
+  # A pending W0 claim whose process is gone, or that is older than this, is closed as
+  # `abandoned` at the next start. It keeps counting toward the quotas.
+  stale_pending_w0_seconds: 900.0
+  # A second identical W0 request waits this long for the first one to finish.
+  pending_w0_wait_seconds: 120.0
+  pending_w0_poll_seconds: 0.05
+  # Interactive web UI only: how many DSH-created root sessions may claim the orchestrator role
+  # in one launch. The SDK runner registers its root session ids explicitly and allows none.
+  ui_root_session_claims: 1
+
+daemon:
+  # Largest JSON body the research daemon reads for one tool call.
+  max_request_bytes: 524288
+
+evaluator:
+  max_manifest_bytes: 262144
+  max_feedback_bytes: 65536
+  # After this many failed attempts in one evaluator process a manifest is left for the
+  # next restart, so one failing manifest cannot spin the daemon.
+  max_evaluation_attempts: 3
+  # Daemon mode: seconds between outbox polls, and the smallest interval a caller may ask for.
+  poll_interval_seconds: 0.5
+  min_poll_interval_seconds: 0.02
+  poll_failure_backoff_seconds: 2.0
+  # Daemon mode stops with a non-zero exit after this many failed polls in a row.
+  max_consecutive_poll_failures: 30
+
+launcher:
+  # The paired launcher starts research only after the evaluator daemon reports ready.
+  evaluator_ready_timeout_seconds: 120.0
+  evaluator_ready_poll_seconds: 0.1
+  # SIGTERM, then SIGKILL after the stop timeout, then at most the kill timeout to reap it.
+  evaluator_stop_timeout_seconds: 10.0
+  evaluator_kill_timeout_seconds: 5.0
+  # The final `--once` drain always runs after the daemon stops, bounded by this timeout.
+  final_drain_timeout_seconds: 900.0
+  # How long the runner waits for released feedback after a generation publishes.
+  feedback_wait_seconds: 120.0
+  feedback_poll_seconds: 0.05
+  # The DSH process: the longest one model request may take, and how long it gets to stop.
+  dsh_request_timeout_seconds: 600.0
+  dsh_shutdown_timeout_seconds: 15.0

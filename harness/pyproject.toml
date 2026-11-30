@@ -12,6 +12,9 @@ dependencies = [
   "PyYAML==6.0.3",
   "psutil==7.2.2",
   "mcp==1.26.0",
+  "zstandard==0.25.0",
+  "qfr-core",
+  "qfr-eval",
 ]
 
 [dependency-groups]
@@ -19,6 +22,10 @@ dev = ["pytest==9.0.2", "ruff==0.15.4"]
 
 [tool.uv]
 package = false
+
+[tool.uv.sources]
+qfr-core = { path = "../packages/qfr_core", editable = true }
+qfr-eval = { path = "../packages/qfr_eval", editable = true }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -28,6 +35,7 @@ addopts = "-ra --strict-markers"
 [tool.ruff]
 target-version = "py312"
 line-length = 100
+extend-exclude = ["archive"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

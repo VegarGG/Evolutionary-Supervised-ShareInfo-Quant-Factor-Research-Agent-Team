@@ -1,0 +1,41 @@
+{
+  "verified_at_utc": "2026-11-27T02:30:30.326914+00:00",
+  "provider_admission": {
+    "revision": 3,
+    "kind": "provider_admission",
+    "providers": [],
+    "authority": "Owner instruction: safely paused and gracefully quit all running services.",
+    "at": "2026-11-27T02:27:00.760919+00:00"
+  },
+  "starts_after_pause": 0,
+  "pending_requests": 0,
+  "call_in_flight_at_closure": [
+    [
+      "0ab3d160cc6d44a193afa3d1532a6b2e",
+      "settled",
+      "2026-11-27T02:27:16.973741+00:00"
+    ]
+  ],
+  "services": {
+    "formula-53flash-adaptive": {
+      "started": "2026-11-27T02:05:23.790810+00:00",
+      "stopped": "2026-11-27T02:27:19.441602+00:00",
+      "child_exit_code": 0
+    },
+    "formula-53flash-fixed": {
+      "started": "2026-11-27T01:49:28.136671+00:00",
+      "stopped": "2026-11-27T02:05:08.747567+00:00",
+      "child_exit_code": 0
+    }
+  },
+  "operator_lock_released": true,
+  "live_5_4_calls": 0,
+  "campaign_watchers_stopped": true,
+  "project_server_processes": 0,
+  "project_tcp_listeners": 0,
+  "matching_launchd_jobs": 0,
+  "matching_crontab_entries": 0,
+  "scope": "QRH, DSH and trial-owned local processes. Other applications and the separate ORS review VM are outside this trial.",
+  "remaining_unreserved_micro_cny": 83164263,
+  "unresolved_historical_micro_cny": 14090240
+}

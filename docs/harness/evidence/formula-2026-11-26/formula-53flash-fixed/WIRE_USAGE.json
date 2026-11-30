@@ -1,0 +1,359 @@
+[
+  {
+    "id": "b841dfc8f55b49b083118fe645b63b30",
+    "actor": "supervisor",
+    "started": "2026-11-27T01:49:31.957279+00:00",
+    "finished": "2026-11-27T01:49:38.787220+00:00",
+    "state": "settled",
+    "model": "glm-5.3-flash",
+    "wire_effort": "max",
+    "thinking": "enabled",
+    "output_cap": 32768,
+    "request_sha256": "93c0270d0687061ed40a3957377f318c6c48c37de6a89fd88705f62cd315bf91",
+    "tokens": {
+      "input_uncached": 1844,
+      "input_cached": 0,
+      "input_cache_write": 0,
+      "output": 30
+    },
+    "estimated_token_cny": "0.0015592",
+    "ledger_charge_micro_cny": 1934,
+    "unresolved_reserve_micro_cny": 0
+  },
+  {
+    "id": "6aaadc6833464d299ac99f2b396d6faa",
+    "actor": "supervisor",
+    "started": "2026-11-27T01:49:38.980343+00:00",
+    "finished": "2026-11-27T01:50:07.822169+00:00",
+    "state": "settled",
+    "model": "glm-5.3-flash",
+    "wire_effort": "max",
+    "thinking": "enabled",
+    "output_cap": 32768,
+    "request_sha256": "902e70788fbd150dfef46a1f64d643bdfa589d5487f63131462c3a281703d010",
+    "tokens": {
+      "input_uncached": 8454,
+      "input_cached": 1792,
+      "input_cache_write": 0,
+      "output": 1441
+    },
+    "estimated_token_cny": "0.01121016",
+    "ledger_charge_micro_cny": 14569,
+    "unresolved_reserve_micro_cny": 0
+  },
+  {
+    "id": "dfed531ebbf24ae09a44794d52d1a114",
+    "actor": "reviewer-1",
+    "started": "2026-11-27T01:50:07.999507+00:00",
+    "finished": "2026-11-27T01:52:43.992023+00:00",
+    "state": "settled",
+    "model": "glm-5.3-flash",
+    "wire_effort": "max",
+    "thinking": "enabled",
+    "output_cap": 32768,
+    "request_sha256": "8187c85245976aae6dddaa189fd2537704dfcabb57c90e3bc3d767ed02d4d9f4",
+    "tokens": {
+      "input_uncached": 11658,
+      "input_cached": 0,
+      "input_cache_write": 0,
+      "output": 10882
+    },
+    "estimated_token_cny": "0.039796",
+    "ledger_charge_micro_cny": 44304,
+    "unresolved_reserve_micro_cny": 0
+  },
+  {
+    "id": "2d36ee4c2dc543e9a99d01c77c9cf978",
+    "actor": "reviewer-1",
+    "started": "2026-11-27T01:52:44.186398+00:00",
+    "finished": "2026-11-27T01:53:13.897602+00:00",
+    "state": "settled",
+    "model": "glm-5.3-flash",
+    "wire_effort": "max",
+    "thinking": "enabled",
+    "output_cap": 32768,
+    "request_sha256": "ad469b7f52c5e5b098a764f7ddc1adcaf6c92af90dac0f95c463fe0e54f839be",
+    "tokens": {
+      "input_uncached": 22581,
+      "input_cached": 0,
+      "input_cache_write": 0,
+      "output": 2149
+    },
+    "estimated_token_cny": "0.024082",
+    "ledger_charge_micro_cny": 29028,
+    "unresolved_reserve_micro_cny": 0
+  },
+  {
+    "id": "cc2ad1e4a43847e7b07465660e51d3ff",
+    "actor": "reviewer-1",
+    "started": "2026-11-27T01:53:14.083753+00:00",
+    "finished": "2026-11-27T01:53:21.808566+00:00",
+    "state": "settled",
+    "model": "glm-5.3-flash",
+    "wire_effort": "max",
+    "thinking": "enabled",
+    "output_cap": 32768,
+    "request_sha256": "b1028bd000b926e6a4ac1b60da6fa17055bac525d9d43d381822e700e19918b4",
+    "tokens": {
+      "input_uncached": 24104,
+      "input_cached": 704,
+      "input_cache_write": 0,
+      "output": 224
+    },
+    "estimated_token_cny": "0.02007232",
+    "ledger_charge_micro_cny": 25480,
+    "unresolved_reserve_micro_cny": 0
+  },
+  {
+    "id": "c0120d96dff34da39c48a362ecf21403",
+    "actor": "supervisor",
+    "started": "2026-11-27T01:53:21.973475+00:00",
+    "finished": "2026-11-27T01:53:27.366858+00:00",
+    "state": "settled",
+    "model": "glm-5.3-flash",
+    "wire_effort": "max",
+    "thinking": "enabled",
+    "output_cap": 32768,
+    "request_sha256": "e407f2defbb83a405a2ac06a0a9716c35dcfa768eed18e0af9579a70c2f0e2c9",
+    "tokens": {
+      "input_uncached": 1997,
+      "input_cached": 10240,
+      "input_cache_write": 0,
+      "output": 71
+    },
+    "estimated_token_cny": "0.0041516",
+    "ledger_charge_micro_cny": 12450,
+    "unresolved_reserve_micro_cny": 0
+  },
+  {
+    "id": "215bd3164f2c4d2dac056c058b93e864",
+    "actor": "supervisor",
+    "started": "2026-11-27T01:53:27.527681+00:00",
+    "finished": "2026-11-27T01:53:44.739973+00:00",
+    "state": "settled",
+    "model": "glm-5.3-flash",
+    "wire_effort": "max",
+    "thinking": "enabled",
+    "output_cap": 32768,
+    "request_sha256": "68353c2a575bbfef4f33a7ca885f3b7944abc34008836200660f55e7f07c75dd",
+    "tokens": {
+      "input_uncached": 7424,
+      "input_cached": 12224,
+      "input_cache_write": 0,
+      "output": 841
+    },
+    "estimated_token_cny": "0.01110552",
+    "ledger_charge_micro_cny": 22171,
+    "unresolved_reserve_micro_cny": 0
+  },
+  {
+    "id": "64f60d77c44e42e2ab21ddfc73b14550",
+    "actor": "author-2",
+    "started": "2026-11-27T01:53:44.931215+00:00",
+    "finished": "2026-11-27T01:55:59.025921+00:00",
+    "state": "settled",
+    "model": "glm-5.3-flash",
+    "wire_effort": "max",
+    "thinking": "enabled",
+    "output_cap": 32768,
+    "request_sha256": "7f169ccf521ab4d1701d898cda1d7af78b5152abf17f45c19a51b1785af80c86",
+    "tokens": {
+      "input_uncached": 15148,
+      "input_cached": 704,
+      "input_cache_write": 0,
+      "output": 7401
+    },
+    "estimated_token_cny": "0.03300312",
+    "ledger_charge_micro_cny": 38055,
+    "unresolved_reserve_micro_cny": 0
+  },
+  {
+    "id": "462918d2bd3e4410aff8c1e59ee76e9a",
+    "actor": "author-2",
+    "started": "2026-11-27T01:55:59.330829+00:00",
+    "finished": "2026-11-27T01:58:35.167473+00:00",
+    "state": "settled",
+    "model": "glm-5.3-flash",
+    "wire_effort": "max",
+    "thinking": "enabled",
+    "output_cap": 32768,
+    "request_sha256": "2cd6aba0772dc853279b6425f74a480cc79536b87368069c7185e57ee59f11c5",
+    "tokens": {
+      "input_uncached": 35174,
+      "input_cached": 0,
+      "input_cache_write": 0,
+      "output": 9683
+    },
+    "estimated_token_cny": "0.0552516",
+    "ledger_charge_micro_cny": 64223,
+    "unresolved_reserve_micro_cny": 0
+  },
+  {
+    "id": "319edd675b534bb8ba1d1f95f5f0d10d",
+    "actor": "author-2",
+    "started": "2026-11-27T01:58:35.348725+00:00",
+    "finished": "2026-11-27T01:58:45.439481+00:00",
+    "state": "settled",
+    "model": "glm-5.3-flash",
+    "wire_effort": "max",
+    "thinking": "enabled",
+    "output_cap": 32768,
+    "request_sha256": "d0b7b39d724db82499a0dda95811f83073f016a1e80f990508d5aaf8603ff3de",
+    "tokens": {
+      "input_uncached": 9796,
+      "input_cached": 35136,
+      "input_cache_write": 0,
+      "output": 344
+    },
+    "estimated_token_cny": "0.01688128",
+    "ledger_charge_micro_cny": 45964,
+    "unresolved_reserve_micro_cny": 0
+  },
+  {
+    "id": "c540231a638149bbac405b42b53ba70d",
+    "actor": "supervisor",
+    "started": "2026-11-27T01:58:45.617748+00:00",
+    "finished": "2026-11-27T01:58:51.545051+00:00",
+    "state": "settled",
+    "model": "glm-5.3-flash",
+    "wire_effort": "max",
+    "thinking": "enabled",
+    "output_cap": 32768,
+    "request_sha256": "a2fcd9367170fc35299ab1e094752de0868efe911f52c38df27731f7b7f3fe34",
+    "tokens": {
+      "input_uncached": 1427,
+      "input_cached": 19648,
+      "input_cache_write": 0,
+      "output": 127
+    },
+    "estimated_token_cny": "0.00601624",
+    "ledger_charge_micro_cny": 21456,
+    "unresolved_reserve_micro_cny": 0
+  },
+  {
+    "id": "a7de3aed8c0840f2833f3f6ff8a21a77",
+    "actor": "supervisor",
+    "started": "2026-11-27T01:58:51.709424+00:00",
+    "finished": "2026-11-27T01:59:13.353712+00:00",
+    "state": "settled",
+    "model": "glm-5.3-flash",
+    "wire_effort": "max",
+    "thinking": "enabled",
+    "output_cap": 32768,
+    "request_sha256": "4ca3fca24baa241098c5ba466896a9d65f105dbdbc1d96f5b1491ba8bc7eb775",
+    "tokens": {
+      "input_uncached": 7805,
+      "input_cached": 21056,
+      "input_cache_write": 0,
+      "output": 1021
+    },
+    "estimated_token_cny": "0.01394568",
+    "ledger_charge_micro_cny": 31924,
+    "unresolved_reserve_micro_cny": 0
+  },
+  {
+    "id": "cb829581d6794532aa879d1f914a2cbe",
+    "actor": "reviewer-3",
+    "started": "2026-11-27T01:59:13.557811+00:00",
+    "finished": "2026-11-27T02:03:45.508807+00:00",
+    "state": "settled",
+    "model": "glm-5.3-flash",
+    "wire_effort": "max",
+    "thinking": "enabled",
+    "output_cap": 32768,
+    "request_sha256": "7f659694629eacc5645dc35385c7d7ba20b52c36e566250ce3288780d380a93a",
+    "tokens": {
+      "input_uncached": 25447,
+      "input_cached": 0,
+      "input_cache_write": 0,
+      "output": 16361
+    },
+    "estimated_token_cny": "0.0661684",
+    "ledger_charge_micro_cny": 74530,
+    "unresolved_reserve_micro_cny": 0
+  },
+  {
+    "id": "1de6bc5645cc4a4bad689cfa0587660c",
+    "actor": "reviewer-3",
+    "started": "2026-11-27T02:03:47.907630+00:00",
+    "finished": "2026-11-27T02:04:27.463204+00:00",
+    "state": "settled",
+    "model": "glm-5.3-flash",
+    "wire_effort": "max",
+    "thinking": "enabled",
+    "output_cap": 32768,
+    "request_sha256": "0a2f4729e463cfa7ac1334947a7b939d534586c2ad3a221098c9cd14873cfe49",
+    "tokens": {
+      "input_uncached": 57292,
+      "input_cached": 0,
+      "input_cache_write": 0,
+      "output": 2421
+    },
+    "estimated_token_cny": "0.0526124",
+    "ledger_charge_micro_cny": 64555,
+    "unresolved_reserve_micro_cny": 0
+  },
+  {
+    "id": "fecb49fa1bd547aba1016ded3151765f",
+    "actor": "reviewer-3",
+    "started": "2026-11-27T02:04:27.627757+00:00",
+    "finished": "2026-11-27T02:04:36.378432+00:00",
+    "state": "settled",
+    "model": "glm-5.3-flash",
+    "wire_effort": "max",
+    "thinking": "enabled",
+    "output_cap": 32768,
+    "request_sha256": "bce8acbd02ac598ff391915c8b13726ef20ed377ab89448f4b2710298237d3fd",
+    "tokens": {
+      "input_uncached": 2508,
+      "input_cached": 57280,
+      "input_cache_write": 0,
+      "output": 251
+    },
+    "estimated_token_cny": "0.0158836",
+    "ledger_charge_micro_cny": 60541,
+    "unresolved_reserve_micro_cny": 0
+  },
+  {
+    "id": "81c7e9e4df0c42b4985e8509feaffeef",
+    "actor": "supervisor",
+    "started": "2026-11-27T02:04:36.562136+00:00",
+    "finished": "2026-11-27T02:04:44.183126+00:00",
+    "state": "settled",
+    "model": "glm-5.3-flash",
+    "wire_effort": "max",
+    "thinking": "enabled",
+    "output_cap": 32768,
+    "request_sha256": "c4eecb802c90c5981065d11dcfca95acc665d786399ad239976c0eeb9b109c4c",
+    "tokens": {
+      "input_uncached": 1611,
+      "input_cached": 28800,
+      "input_cache_write": 0,
+      "output": 223
+    },
+    "estimated_token_cny": "0.0085372",
+    "ledger_charge_micro_cny": 31080,
+    "unresolved_reserve_micro_cny": 0
+  },
+  {
+    "id": "de0c36a013dc4345a8d537278e8edaef",
+    "actor": "supervisor",
+    "started": "2026-11-27T02:04:44.343210+00:00",
+    "finished": "2026-11-27T02:05:06.921960+00:00",
+    "state": "settled",
+    "model": "glm-5.3-flash",
+    "wire_effort": "max",
+    "thinking": "enabled",
+    "output_cap": 32768,
+    "request_sha256": "0298967aa0d35bb0aca3913e3b94ac0a8e5e1a4202cbef505db7ef8709ee6edc",
+    "tokens": {
+      "input_uncached": 7534,
+      "input_cached": 30400,
+      "input_cache_write": 0,
+      "output": 1153
+    },
+    "estimated_token_cny": "0.0162476",
+    "ledger_charge_micro_cny": 41393,
+    "unresolved_reserve_micro_cny": 0
+  }
+]

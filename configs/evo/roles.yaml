@@ -1,0 +1,142 @@
+version: '1'
+active_profile: glm_hetero
+
+stage_a_budget:
+  # Amended 50.0 -> 65.0 CNY per owner instruction (2026-11-27) within unchanged 200.0 CNY global ceiling
+  stage_a_sublimit_cny: 65.0
+  original_campaign_ceiling_cny: 200.0
+  max_concurrency: 3
+  # Each scope charges one trial per distinct (canonical AST, expected sign, horizon).
+  worker_w0_eval_quota: 6
+  generation_w0_eval_quota: 24
+  campaign_w0_eval_quota: 72
+
+models:
+  glm-5.4:
+    provider: glm_coding
+    dsh_provider_id: zai-coding-cn
+    transport: openai-completions
+    upstream_url: https://open.bigmodel.cn/api/coding/paas/v4/chat/completions
+    credential_ref: ZAI_CODING_CN_API_KEY
+    tier: strong
+    input_micro_cny_per_token: 4
+    output_micro_cny_per_token: 16
+    context_window: 1048576
+    max_output_tokens: 32768
+    supports_reasoning_effort: true
+    thinking_format: zai
+  glm-5.3-flash:
+    provider: glm_coding
+    dsh_provider_id: zai-coding-cn
+    transport: openai-completions
+    upstream_url: https://open.bigmodel.cn/api/coding/paas/v4/chat/completions
+    credential_ref: ZAI_CODING_CN_API_KEY
+    tier: fast
+    input_micro_cny_per_token: 1
+    output_micro_cny_per_token: 4
+    context_window: 1048576
+    max_output_tokens: 32768
+    supports_reasoning_effort: true
+    thinking_format: zai
+  deepseek-flash:
+    provider: deepseek
+    dsh_provider_id: deepseek-official
+    transport: anthropic-messages
+    upstream_url: https://api.deepseek.com/anthropic/v1/messages
+    credential_ref: DEEPSEEK_API_KEY
+    tier: fast
+    input_micro_cny_per_token: 2
+    output_micro_cny_per_token: 8
+    context_window: 1048576
+    max_output_tokens: 32768
+    supports_reasoning_effort: true
+    thinking_format: anthropic
+  deepseek-v4-pro:
+    provider: deepseek
+    dsh_provider_id: deepseek-official
+    transport: anthropic-messages
+    upstream_url: https://api.deepseek.com/anthropic/v1/messages
+    credential_ref: DEEPSEEK_API_KEY
+    tier: strong
+    input_micro_cny_per_token: 4
+    output_micro_cny_per_token: 16
+    context_window: 1048576
+    max_output_tokens: 32768
+    supports_reasoning_effort: true
+    thinking_format: anthropic
+
+profiles:
+  glm_hetero:
+    description: "Active Stage A profile: GLM-5.4 Orchestrator & Critic + GLM-5.3-Flash Workers"
+    roles:
+      orchestrator:
+        model: glm-5.4
+        reasoning_effort: high
+        max_tokens: 28672
+        temperature: 0.2
+      strategist:
+        model: glm-5.4
+        reasoning_effort: high
+        max_tokens: 20480
+        temperature: 0.5
+      factor_worker:
+        model: glm-5.3-flash
+        reasoning_effort: low
+        max_tokens: 12288
+        temperature: 0.3
+      critic:
+        model: glm-5.4
+        reasoning_effort: high
+        max_tokens: 20480
+        temperature: 0.1
+        must_differ_from_worker: true
+
+  deepseek_glm_hybrid:
+    description: "Cross-vendor hybrid: GLM-5.4 Orchestrator & Critic + deepseek-flash Workers"
+    roles:
+      orchestrator:
+        model: glm-5.4
+        reasoning_effort: high
+        max_tokens: 28672
+        temperature: 0.2
+      strategist:
+        model: glm-5.4
+        reasoning_effort: high
+        max_tokens: 20480
+        temperature: 0.5
+      factor_worker:
+        model: deepseek-flash
+        reasoning_effort: low
+        max_tokens: 16384
+        temperature: 0.3
+      critic:
+        model: glm-5.4
+        reasoning_effort: high
+        max_tokens: 20480
+        temperature: 0.1
+        must_differ_from_worker: true
+
+  deepseek_hetero:
+    description: "Pure DeepSeek heterogeneous profile: deepseek-v4-pro Orchestrator/Critic + deepseek-flash Workers"
+    roles:
+      orchestrator:
+        model: deepseek-v4-pro
+        reasoning_effort: high
+        max_tokens: 28672
+        temperature: 0.2
+      strategist:
+        model: deepseek-v4-pro
+        reasoning_effort: high
+        max_tokens: 20480
+        temperature: 0.5
+      factor_worker:
+        model: deepseek-flash
+        reasoning_effort: low
+        max_tokens: 16384
+        temperature: 0.3
+      critic:
+        model: deepseek-v4-pro
+        reasoning_effort: high
+        max_tokens: 20480
+        temperature: 0.1
+        must_differ_from_worker: true

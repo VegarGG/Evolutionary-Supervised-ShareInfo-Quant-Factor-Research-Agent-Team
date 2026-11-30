@@ -1,0 +1,604 @@
+{
+  "package_id": "formula-53flash-fixed",
+  "workflow": "fixed",
+  "model": "glm-5.3-flash",
+  "rate_type": "published api tariff",
+  "rates_cny_per_million": {
+    "uncached_input": "0.8",
+    "cached_input": "0.23",
+    "output": "2.8"
+  },
+  "manifest_sha256": "73c78df83c5cd4992901d851717cf77882468efac9f1904b5fa5b0a9561bc64f",
+  "source_manifest_sha256": "9f034484d1f2ae390b715235712d1d0800a3d6a329fafac6fcd29386b06e8d27",
+  "source_files": 156,
+  "data_sha256": "59e8033ec2271d70dba9d22390dd865edbb7aec08c73424b4a62b5c8054fcbf8",
+  "episode_sha256": "06284374e3c48dd7fa7d56aa5109d98029ecd98db8de419620e473a24af25376",
+  "question_sha256": "c39db890ef68a7772d3cc19f26c6b003c638f45f7156d5e2b904b05631b19c3e",
+  "states": {
+    "settled": 17
+  },
+  "known_token_estimate_cny": "0.39652392",
+  "ledger_charge_micro_cny": 623657,
+  "unresolved_reserve_micro_cny": 0,
+  "status": "incomplete",
+  "audits": {
+    "checks": [
+      "immutable source snapshot",
+      "frozen research snapshot retained",
+      "frozen native model and endpoint; no fallback on settled calls",
+      "wire usage, quota and cash",
+      "all role rates",
+      "native task attribution",
+      "unfinished candidate retained",
+      "artifact hashes"
+    ],
+    "model": "glm-5.3-flash",
+    "semantic_limit": "Prose interpretation requires a separate source-based review.",
+    "status": "pass",
+    "unknown_usage_limit": null,
+    "unresolved_call_ids": []
+  },
+  "team": {
+    "all_usage_settled": true,
+    "cache_reporting_note": "Explicit provider cache counters.",
+    "cache_tokens_reported_for_all_calls": true,
+    "conservative_settled_cny": 0.623657,
+    "cost_basis": "Existing GLM Coding Plan Pro. The shared cash ledger retains a conservative exposure debit, not an incremental cash invoice; subscription purchase cost is not allocated. Credits are a conservative upper estimate ignoring cache and off-peak discounts, not an account invoice.",
+    "cost_invoice_verified": false,
+    "funding": "coding_plan",
+    "input_cache_hit_ratio": 0.47409675763612796,
+    "peak_rolling_60s_completion_rpm": 4,
+    "peak_rolling_60s_completion_tpm": 192194,
+    "peak_rolling_60s_dispatch_rpm": 4,
+    "peak_rolling_60s_dispatch_tpm": 189473,
+    "published_price_estimate_cny": null,
+    "rate_definition": "Call totals attributed to dispatch/completion, not per-token arrival. Unknown usage is excluded from TPM, counted in RPM and retains its budget reservation.",
+    "requests": 17,
+    "requests_with_known_usage": 17,
+    "subscription_credits_settled_upper_bound": 149.44964,
+    "subscription_credits_unresolved_reserved": 0.0,
+    "tokens": {
+      "input_cache_write": 0,
+      "input_cached": 217984,
+      "input_uncached": 241804,
+      "output": 54623
+    },
+    "total_tokens": 514411,
+    "unpriced_requests": 17,
+    "unresolved_reserved_cny": 0.0
+  },
+  "resources": {
+    "activity_wall_seconds": 934.964681,
+    "activity_windows_utc": [
+      [
+        "2026-11-27T01:49:31.957279+00:00",
+        "2026-11-27T02:05:06.921960+00:00"
+      ]
+    ],
+    "cpu_sample_coverage_seconds": 933.2348350000002,
+    "host_available_ram_min_bytes": 13221150720,
+    "host_cpu_max_percent": 31.7,
+    "host_total_ram_bytes": 38654705664,
+    "measurement_errors": [],
+    "process_tree_mean_sampled_cpu_cores": 0.03829629708689561,
+    "process_tree_peak_rss_bytes": 740130816,
+    "process_tree_peak_sampled_cpu_cores": 0.12332121039398278,
+    "samples": 463,
+    "scope": "Shared guard/DSH/data process tree during activity windows, not isolated per-agent allocation. Host readings include other work. CPU intervals crossing activity boundaries and short-lived children may be missed. Null means unmeasured.",
+    "swap_peak_bytes": 0,
+    "work_volume_min_free_bytes": 326193004544
+  },
+  "private_artifact_bytes": 21008947,
+  "event_counts": {
+    "initial_candidate": 1,
+    "task_started": 3,
+    "submission_bound": 4,
+    "submission_rejected": 1,
+    "finding": 4,
+    "finding_batch": 1,
+    "task_finished": 3,
+    "inspection": 1,
+    "revision": 1,
+    "case_review": 1
+  },
+  "rejections": [
+    {
+      "id": "c517a5e51519979a23f2116bf89f21b9f1e81935d6a54c2def2f99d3727397ab",
+      "actor": "reviewer-1",
+      "operation": "findings",
+      "error": "finding issues: [\"Formula description in statement: use the host formula receipt for the calculation and explain only your research motivation or limitation here.\"]",
+      "payload_sha256": "660cb8468f0e59124b6be68b74de1eff53011b4073a6cf17cd358d77cdab4b2c"
+    }
+  ],
+  "actors": {
+    "author-2": {
+      "model": {
+        "all_usage_settled": true,
+        "cache_reporting_note": "Explicit provider cache counters.",
+        "cache_tokens_reported_for_all_calls": true,
+        "conservative_settled_cny": 0.148242,
+        "cost_basis": "Existing GLM Coding Plan Pro. The shared cash ledger retains a conservative exposure debit, not an incremental cash invoice; subscription purchase cost is not allocated. Credits are a conservative upper estimate ignoring cache and off-peak discounts, not an account invoice.",
+        "cost_invoice_verified": false,
+        "funding": "coding_plan",
+        "input_cache_hit_ratio": 0.3734967381562767,
+        "peak_rolling_60s_completion_rpm": 2,
+        "peak_rolling_60s_completion_tpm": 90133,
+        "peak_rolling_60s_dispatch_rpm": 1,
+        "peak_rolling_60s_dispatch_tpm": 45276,
+        "published_price_estimate_cny": null,
+        "rate_definition": "Call totals attributed to dispatch/completion, not per-token arrival. Unknown usage is excluded from TPM, counted in RPM and retains its budget reservation.",
+        "requests": 3,
+        "requests_with_known_usage": 3,
+        "subscription_credits_settled_upper_bound": 36.01274,
+        "subscription_credits_unresolved_reserved": 0.0,
+        "tokens": {
+          "input_cache_write": 0,
+          "input_cached": 35840,
+          "input_uncached": 60118,
+          "output": 17428
+        },
+        "total_tokens": 113386,
+        "unpriced_requests": 3,
+        "unresolved_reserved_cny": 0.0
+      },
+      "resources": {
+        "activity_wall_seconds": 300.705501,
+        "activity_windows_utc": [
+          [
+            "2026-11-27T01:53:44.875368+00:00",
+            "2026-11-27T01:58:45.580869+00:00"
+          ]
+        ],
+        "cpu_sample_coverage_seconds": 299.07991100000004,
+        "host_available_ram_min_bytes": 13391904768,
+        "host_cpu_max_percent": 31.7,
+        "host_total_ram_bytes": 38654705664,
+        "measurement_errors": [],
+        "process_tree_mean_sampled_cpu_cores": 0.038215805514266045,
+        "process_tree_peak_rss_bytes": 600408064,
+        "process_tree_peak_sampled_cpu_cores": 0.07887305082660619,
+        "samples": 149,
+        "scope": "Shared guard/DSH/data process tree during activity windows, not isolated per-agent allocation. Host readings include other work. CPU intervals crossing activity boundaries and short-lived children may be missed. Null means unmeasured.",
+        "swap_peak_bytes": 0,
+        "work_volume_min_free_bytes": 326202806272
+      },
+      "known_token_estimate_cny": "0.10513600",
+      "tools": {
+        "case_board": 1,
+        "inspect_case_factor": 1,
+        "revise_case_factor": 1
+      },
+      "tasks": [
+        {
+          "actor": "author-2",
+          "assignment": "Use the recorded findings and the same full evidence to propose one defensible executable factor revision, or explicitly retain the factor if no change is supported. Inspect the chosen specification, cite exact evidence, dispose of every current finding and distinguish an observed score change from unproven improvement. An exploratory candidate is a proposal for later evaluation, not deployment or proof of alpha. Explain why its applicability or research question follows from cited evidence. You may inspect a motivated alternative without adopting it; never force a change.",
+          "basis_ids": [],
+          "child_id": "qfh-case-2769546a-f2ff-4bcf-a88b-8f8192fd16a8",
+          "output_id": "8943057c51f0312367de66164d05cf42fb10f8b99c138c65d1824933d6d7bc4b",
+          "role": "author",
+          "stage": "design"
+        },
+        {
+          "accepted_ids": [
+            "e76523026c8ed3158ea4541ba8b7f78d4ecaa3869f0ea07acd5229124d08e26d"
+          ],
+          "actor": "author-2",
+          "child_id": "qfh-case-2769546a-f2ff-4bcf-a88b-8f8192fd16a8",
+          "result_sha256": "91c97087617e4abe7813779333560f0314923f96b7bca2795b0f43da419c3a41",
+          "status": "completed",
+          "stop_reason": "completed"
+        }
+      ],
+      "findings": [],
+      "revisions": [
+        {
+          "id": "e76523026c8ed3158ea4541ba8b7f78d4ecaa3869f0ea07acd5229124d08e26d",
+          "spec": {
+            "direction": 1,
+            "lookback": 5,
+            "max_absolute_daily_return": null,
+            "normalization": "realized_volatility",
+            "volatility_window": 5
+          },
+          "changed_rows_from_parent": 171
+        }
+      ],
+      "reviews": []
+    },
+    "reviewer-1": {
+      "model": {
+        "all_usage_settled": true,
+        "cache_reporting_note": "Explicit provider cache counters.",
+        "cache_tokens_reported_for_all_calls": true,
+        "conservative_settled_cny": 0.098812,
+        "cost_basis": "Existing GLM Coding Plan Pro. The shared cash ledger retains a conservative exposure debit, not an incremental cash invoice; subscription purchase cost is not allocated. Credits are a conservative upper estimate ignoring cache and off-peak discounts, not an account invoice.",
+        "cost_invoice_verified": false,
+        "funding": "coding_plan",
+        "input_cache_hit_ratio": 0.01192270564126882,
+        "peak_rolling_60s_completion_rpm": 3,
+        "peak_rolling_60s_completion_tpm": 72302,
+        "peak_rolling_60s_dispatch_rpm": 2,
+        "peak_rolling_60s_dispatch_tpm": 49762,
+        "published_price_estimate_cny": null,
+        "rate_definition": "Call totals attributed to dispatch/completion, not per-token arrival. Unknown usage is excluded from TPM, counted in RPM and retains its budget reservation.",
+        "requests": 3,
+        "requests_with_known_usage": 3,
+        "subscription_credits_settled_upper_bound": 24.18481,
+        "subscription_credits_unresolved_reserved": 0.0,
+        "tokens": {
+          "input_cache_write": 0,
+          "input_cached": 704,
+          "input_uncached": 58343,
+          "output": 13255
+        },
+        "total_tokens": 72302,
+        "unpriced_requests": 3,
+        "unresolved_reserved_cny": 0.0
+      },
+      "resources": {
+        "activity_wall_seconds": 193.999641,
+        "activity_windows_utc": [
+          [
+            "2026-11-27T01:50:07.945367+00:00",
+            "2026-11-27T01:53:21.945008+00:00"
+          ]
+        ],
+        "cpu_sample_coverage_seconds": 191.85425300000003,
+        "host_available_ram_min_bytes": 14134116352,
+        "host_cpu_max_percent": 19.6,
+        "host_total_ram_bytes": 38654705664,
+        "measurement_errors": [],
+        "process_tree_mean_sampled_cpu_cores": 0.03901921144276118,
+        "process_tree_peak_rss_bytes": 614268928,
+        "process_tree_peak_sampled_cpu_cores": 0.07622832392403595,
+        "samples": 96,
+        "scope": "Shared guard/DSH/data process tree during activity windows, not isolated per-agent allocation. Host readings include other work. CPU intervals crossing activity boundaries and short-lived children may be missed. Null means unmeasured.",
+        "swap_peak_bytes": 0,
+        "work_volume_min_free_bytes": 326211174400
+      },
+      "known_token_estimate_cny": "0.08395032",
+      "tools": {
+        "submit_case_findings": 2
+      },
+      "tasks": [
+        {
+          "actor": "reviewer-1",
+          "assignment": "Inspect all frozen sources and the initial/current factor. Identify concrete source-supported constraints and separately label hypotheses. Submit up to four findings. A cited observation can motivate an unproven testable hypothesis. Absence of proven alpha does not disqualify exploration. No prescribed correction; do not invent missing data, trading results or corporate actions.",
+          "basis_ids": [],
+          "child_id": "qfh-case-050d3ffb-e688-4d51-884f-6eacc6b8d16c",
+          "output_id": "8943057c51f0312367de66164d05cf42fb10f8b99c138c65d1824933d6d7bc4b",
+          "role": "reviewer",
+          "stage": "analyze"
+        },
+        {
+          "accepted_ids": [
+            "5038347ccf8dff98575ad7c5b9c005ed4699e828368585ccf0e62214f0ed1da1"
+          ],
+          "actor": "reviewer-1",
+          "child_id": "qfh-case-050d3ffb-e688-4d51-884f-6eacc6b8d16c",
+          "result_sha256": "67b01afa4fbbbde6ee3ff790621984014abdcb967744ee38ba61933ea72a38de",
+          "status": "completed",
+          "stop_reason": "completed"
+        }
+      ],
+      "findings": [
+        {
+          "candidate_id": "8943057c51f0312367de66164d05cf42fb10f8b99c138c65d1824933d6d7bc4b",
+          "citations": [
+            {
+              "evidence_id": "source_contract",
+              "quote": "All signal calculations use observations at/before t; execution no earlier than the next observed close."
+            },
+            {
+              "evidence_id": "data_quality",
+              "quote": "\"common_dates\": 62"
+            },
+            {
+              "evidence_id": "initial_inspection",
+              "quote": "Sample SD uses n-1; windows use past observed rows, with no filling."
+            }
+          ],
+          "contradicts": [],
+          "fact_refs": [
+            "300750.XSHE.warmup_exclusions",
+            "300750.XSHE.additional_exclusions",
+            "300750.XSHE.eligible_signals",
+            "300750.XSHE.signals_with_next_observed_close",
+            "600036.XSHG.warmup_exclusions",
+            "600036.XSHG.additional_exclusions",
+            "600036.XSHG.eligible_signals",
+            "600036.XSHG.signals_with_next_observed_close",
+            "601318.XSHG.warmup_exclusions",
+            "601318.XSHG.additional_exclusions",
+            "601318.XSHG.eligible_signals",
+            "601318.XSHG.signals_with_next_observed_close"
+          ],
+          "statement": "Every symbol's earliest signals under the assigned candidate are excluded as warmup, and its final signal has no next observed close; the three symbols show identical eligible-signal and executed-signal counts driven only by that warmup, with no additional return-magnitude exclusions, consistent with their observed dates coinciding over the whole window. Coverage is therefore symmetric across the convenience sample but short, and counts of next observed closes are not evidence of tradability or executable trades.",
+          "status": "supported",
+          "topic": "coverage"
+        },
+        {
+          "candidate_id": "8943057c51f0312367de66164d05cf42fb10f8b99c138c65d1824933d6d7bc4b",
+          "citations": [
+            {
+              "evidence_id": "source_contract",
+              "quote": "BaoStock historical unadjusted daily close, CNY/share. Current download, not a vintage archive."
+            },
+            {
+              "evidence_id": "source_contract",
+              "quote": "Close-only jumps cannot identify corporate actions."
+            },
+            {
+              "evidence_id": "data_quality",
+              "quote": "Observed union is not an exchange calendar; absences are not proof of a market closure or suspension. No filling or corporate-action inference."
+            }
+          ],
+          "contradicts": [],
+          "fact_refs": [
+            "units",
+            "spec",
+            "scope",
+            "timing"
+          ],
+          "statement": "The source data are unadjusted closes in CNY per share from a current snapshot rather than a vintage archive; consequently close-only jumps in this window cannot be attributed to corporate actions, and absent observed dates cannot be read as closures or suspensions. Applicability is bounded to this fixed convenience sample, with point-in-time membership, costs and execution detail unavailable, and score units follow the host units receipt as dimensionless.",
+          "status": "supported",
+          "topic": "units"
+        },
+        {
+          "candidate_id": "8943057c51f0312367de66164d05cf42fb10f8b99c138c65d1824933d6d7bc4b",
+          "citations": [
+            {
+              "evidence_id": "initial_inspection",
+              "quote": "\"mean_score\": 0.004298524203611326"
+            },
+            {
+              "evidence_id": "initial_inspection",
+              "quote": "\"mean_score\": -0.009083769391202009"
+            },
+            {
+              "evidence_id": "initial_inspection",
+              "quote": "\"mean_score\": -0.007262952732790848"
+            },
+            {
+              "evidence_id": "initial_inspection",
+              "quote": "\"changed_score_or_eligibility_rows_from_initial\": 0"
+            },
+            {
+              "evidence_id": "research_contract",
+              "quote": "Descriptive score differences cannot establish superiority."
+            }
+          ],
+          "contradicts": [],
+          "fact_refs": [
+            "300750.XSHE.mean_score",
+            "600036.XSHG.mean_score",
+            "601318.XSHG.mean_score",
+            "300750.XSHE.sample_sd_score",
+            "600036.XSHG.sample_sd_score",
+            "601318.XSHG.sample_sd_score",
+            "changed_rows_from_initial",
+            "scope"
+          ],
+          "statement": "In this window the mean baseline score is positive for one symbol and negative for the other two, and score dispersion differs by symbol, so the sign and scale of the score are sample-specific; the delivered inspection reproduces the assigned candidate with no changed score or eligibility rows. These descriptive differences cannot establish alpha, a preferred direction, or cross-symbol comparability, and the unresolved mixed sign keeps both momentum and reversal readings open for later evaluation.",
+          "status": "supported",
+          "topic": "interpretation"
+        },
+        {
+          "candidate_id": "8943057c51f0312367de66164d05cf42fb10f8b99c138c65d1824933d6d7bc4b",
+          "citations": [
+            {
+              "evidence_id": "price_profile",
+              "quote": "\"sample_sd_one_observation_return\": 0.02520900080828789"
+            },
+            {
+              "evidence_id": "price_profile",
+              "quote": "\"sample_sd_one_observation_return\": 0.012242446444137979"
+            },
+            {
+              "evidence_id": "source_contract",
+              "quote": "Normalization divides the trailing return by trailing daily-return SD times sqrt(lookback); this does not make an annual Sharpe ratio or remove systematic risk."
+            },
+            {
+              "evidence_id": "research_contract",
+              "quote": "Compare coverage and score-scale consequences against the baseline; justify any added parameter or applicability exclusion from cited evidence and state what evidence would be needed next."
+            }
+          ],
+          "contradicts": [],
+          "fact_refs": [
+            "spec",
+            "units",
+            "300750.XSHE.sample_sd_score",
+            "600036.XSHG.sample_sd_score",
+            "601318.XSHG.sample_sd_score",
+            "scope"
+          ],
+          "statement": "Hypothesis: because per-observation return dispersion differs widely across the three symbols — the widest running at roughly double the narrowest by sample SD — a realized-volatility-normalized variant of the assigned candidate may place all three symbols' score scales on a comparable footing in any future cross-symbol ranking and reduce the dominance of the high-dispersion name. This is unproven, would affect only score scale and warmup length, and would not by itself create alpha, remove systematic risk, or license an annualized-Sharpe reading. Evidence needed next: a comparative inspection of the normalized variant against this baseline covering coverage and score-scale consequences, then an independent forward evaluation.",
+          "status": "hypothesis",
+          "topic": "normalization"
+        }
+      ],
+      "revisions": [],
+      "reviews": []
+    },
+    "reviewer-3": {
+      "model": {
+        "all_usage_settled": true,
+        "cache_reporting_note": "Explicit provider cache counters.",
+        "cache_tokens_reported_for_all_calls": true,
+        "conservative_settled_cny": 0.199626,
+        "cost_basis": "Existing GLM Coding Plan Pro. The shared cash ledger retains a conservative exposure debit, not an incremental cash invoice; subscription purchase cost is not allocated. Credits are a conservative upper estimate ignoring cache and off-peak discounts, not an account invoice.",
+        "cost_invoice_verified": false,
+        "funding": "coding_plan",
+        "input_cache_hit_ratio": 0.40188876493576653,
+        "peak_rolling_60s_completion_rpm": 3,
+        "peak_rolling_60s_completion_tpm": 161560,
+        "peak_rolling_60s_dispatch_rpm": 2,
+        "peak_rolling_60s_dispatch_tpm": 119752,
+        "published_price_estimate_cny": null,
+        "rate_definition": "Call totals attributed to dispatch/completion, not per-token arrival. Unknown usage is excluded from TPM, counted in RPM and retains its budget reservation.",
+        "requests": 3,
+        "requests_with_known_usage": 3,
+        "subscription_credits_settled_upper_bound": 48.00761,
+        "subscription_credits_unresolved_reserved": 0.0,
+        "tokens": {
+          "input_cache_write": 0,
+          "input_cached": 57280,
+          "input_uncached": 85247,
+          "output": 19033
+        },
+        "total_tokens": 161560,
+        "unpriced_requests": 3,
+        "unresolved_reserved_cny": 0.0
+      },
+      "resources": {
+        "activity_wall_seconds": 323.035344,
+        "activity_windows_utc": [
+          [
+            "2026-11-27T01:59:13.485069+00:00",
+            "2026-11-27T02:04:36.520413+00:00"
+          ]
+        ],
+        "cpu_sample_coverage_seconds": 321.190977,
+        "host_available_ram_min_bytes": 13473988608,
+        "host_cpu_max_percent": 18.8,
+        "host_total_ram_bytes": 38654705664,
+        "measurement_errors": [],
+        "process_tree_mean_sampled_cpu_cores": 0.03877712714825113,
+        "process_tree_peak_rss_bytes": 388841472,
+        "process_tree_peak_sampled_cpu_cores": 0.12332121039398278,
+        "samples": 160,
+        "scope": "Shared guard/DSH/data process tree during activity windows, not isolated per-agent allocation. Host readings include other work. CPU intervals crossing activity boundaries and short-lived children may be missed. Null means unmeasured.",
+        "swap_peak_bytes": 0,
+        "work_volume_min_free_bytes": 326193680384
+      },
+      "known_token_estimate_cny": "0.1346644",
+      "tools": {
+        "case_read": 15,
+        "review_case_factor": 1
+      },
+      "tasks": [
+        {
+          "actor": "reviewer-3",
+          "assignment": "Review the exact current complete artifact, its executable inspection, claims, rationale, decisions and limits against the frozen sources. Report remaining issues. No performance or causality claim follows from descriptive score differences.",
+          "basis_ids": [],
+          "child_id": "qfh-case-26b6569d-e020-4e41-9a14-6ddacd1a9aeb",
+          "output_id": "e76523026c8ed3158ea4541ba8b7f78d4ecaa3869f0ea07acd5229124d08e26d",
+          "role": "reviewer",
+          "stage": "review"
+        },
+        {
+          "accepted_ids": [
+            "0b90ff11e18ac843d2d73fe76af5ff0d67acf5336a844fbefa774eed2e0e5b22"
+          ],
+          "actor": "reviewer-3",
+          "child_id": "qfh-case-26b6569d-e020-4e41-9a14-6ddacd1a9aeb",
+          "result_sha256": "9471ad3b57e5b67404a02a182a50ae4c1cbcd3e3d104e72c705d28eaa512cbef",
+          "status": "completed",
+          "stop_reason": "completed"
+        }
+      ],
+      "findings": [],
+      "revisions": [],
+      "reviews": [
+        {
+          "candidate": "e76523026c8ed3158ea4541ba8b7f78d4ecaa3869f0ea07acd5229124d08e26d",
+          "verdict": "needs_revision",
+          "issues": [
+            "The artifact contradicts itself about which factor was chosen: the delivered spec, formula, bound facts and inspection all implement the volatility-normalized alternative (the expression divides the trailing return by trailing SD times sqrt(lookback), the bound score statistics sit at normalized scale, and the changed-rows record marks the score rows as changed from the parent baseline), while the hypothesis, rationale and the decision rejecting the volatility-scaling finding state that the raw-return baseline was retained and that the scaling is not adopted here. The parent candidate's expression is the plain close-to-close return, so the revision did change the factor. Repair by either reverting the spec, formula and facts to the parent baseline to match the retention narrative, or by restating the hypothesis, rationale and decisions as an explicit, motivated adoption of the inspected alternative with its own limits.",
+            "The hypothesis asserts that mean score signs are mixed in this window, but the inspection it binds via its mean_score fact_refs shows a single shared negative sign for every symbol; the mixed-sign pattern with one positive mean is a property of the parent baseline inspection, not of the delivered one. Align this sentence with whichever inspection the final candidate actually binds."
+          ]
+        }
+      ]
+    },
+    "supervisor": {
+      "model": {
+        "all_usage_settled": true,
+        "cache_reporting_note": "Explicit provider cache counters.",
+        "cache_tokens_reported_for_all_calls": true,
+        "conservative_settled_cny": 0.176977,
+        "cost_basis": "Existing GLM Coding Plan Pro. The shared cash ledger retains a conservative exposure debit, not an incremental cash invoice; subscription purchase cost is not allocated. Credits are a conservative upper estimate ignoring cache and off-peak discounts, not an account invoice.",
+        "cost_invoice_verified": false,
+        "funding": "coding_plan",
+        "input_cache_hit_ratio": 0.7652105315057687,
+        "peak_rolling_60s_completion_rpm": 2,
+        "peak_rolling_60s_completion_tpm": 69721,
+        "peak_rolling_60s_dispatch_rpm": 2,
+        "peak_rolling_60s_dispatch_tpm": 69721,
+        "published_price_estimate_cny": null,
+        "rate_definition": "Call totals attributed to dispatch/completion, not per-token arrival. Unknown usage is excluded from TPM, counted in RPM and retains its budget reservation.",
+        "requests": 8,
+        "requests_with_known_usage": 8,
+        "subscription_credits_settled_upper_bound": 41.24448,
+        "subscription_credits_unresolved_reserved": 0.0,
+        "tokens": {
+          "input_cache_write": 0,
+          "input_cached": 124160,
+          "input_uncached": 38096,
+          "output": 4907
+        },
+        "total_tokens": 167163,
+        "unpriced_requests": 8,
+        "unresolved_reserved_cny": 0.0
+      },
+      "resources": {
+        "activity_wall_seconds": 117.224195,
+        "activity_windows_utc": [
+          [
+            "2026-11-27T01:49:31.957279+00:00",
+            "2026-11-27T01:50:07.945367+00:00"
+          ],
+          [
+            "2026-11-27T01:53:21.945008+00:00",
+            "2026-11-27T01:53:44.875368+00:00"
+          ],
+          [
+            "2026-11-27T01:58:45.580869+00:00",
+            "2026-11-27T01:59:13.485069+00:00"
+          ],
+          [
+            "2026-11-27T02:04:36.520413+00:00",
+            "2026-11-27T02:05:06.921960+00:00"
+          ]
+        ],
+        "cpu_sample_coverage_seconds": 108.990346,
+        "host_available_ram_min_bytes": 13221150720,
+        "host_cpu_max_percent": 26.4,
+        "host_total_ram_bytes": 38654705664,
+        "measurement_errors": [],
+        "process_tree_mean_sampled_cpu_cores": 0.03414812540369398,
+        "process_tree_peak_rss_bytes": 740130816,
+        "process_tree_peak_sampled_cpu_cores": 0.08819326297419,
+        "samples": 58,
+        "scope": "Shared guard/DSH/data process tree during activity windows, not isolated per-agent allocation. Host readings include other work. CPU intervals crossing activity boundaries and short-lived children may be missed. Null means unmeasured.",
+        "swap_peak_bytes": 0,
+        "work_volume_min_free_bytes": 326193004544
+      },
+      "known_token_estimate_cny": "0.07277320",
+      "tools": {
+        "case_board": 4,
+        "case_task": 3
+      },
+      "tasks": [],
+      "findings": [],
+      "revisions": [],
+      "reviews": []
+    }
+  },
+  "finalized": false,
+  "release_status": null,
+  "report_sha256": "9f96b34e82033575e204c78e8825e63d7ee50ffcd491af021419ae4f5437cfa4",
+  "versions": [
+    {
+      "kind": "initial_candidate",
+      "actor": "operator",
+      "id": "8943057c51f0312367de66164d05cf42fb10f8b99c138c65d1824933d6d7bc4b",
+      "changed_rows": null
+    },
+    {
+      "kind": "revision",
+      "actor": "author-2",
+      "id": "e76523026c8ed3158ea4541ba8b7f78d4ecaa3869f0ea07acd5229124d08e26d",
+      "changed_rows": 171
+    }
+  ]
+}

@@ -37,9 +37,10 @@ PANEL_SCHEMA: Final[dict[str, pl.DataType]] = {
     "listed_days": pl.Int32(),
     "in_csi300": pl.Boolean(),
     "in_csi500": pl.Boolean(),
+    "in_industry_etf": pl.Boolean(),
     "adv20": pl.Float64(),
 }
-UNIVERSES: Final = ("csi300", "csi500")
+UNIVERSES: Final = ("csi300", "csi500", "industry_etf")
 OBSERVATION_FIELDS: Final = ("open", "high", "low", "close", "volume", "amount", "factor")
 MARKET_FIELDS: Final = ("open", "high", "low", "close", "vwap", "volume", "amount")
 PRICE_FIELDS: Final = ("open", "high", "low", "close")
@@ -62,6 +63,7 @@ ADV_DAYS: Final = 20
 
 # Raw-price convention check (PLAN 6.2): 99% of raw closes within this range.
 RAW_CLOSE_RANGE: Final = (0.5, 5000.0)
+ETF_RAW_CLOSE_RANGE: Final = (0.05, 5000.0)
 RAW_CLOSE_SHARE_MIN: Final = 0.99
 # Corporate-action flag (PLAN 6.2).
 JUMP_RETURN: Final = 0.25
@@ -73,9 +75,14 @@ class PanelError(ValueError):
 
 
 def board_limit() -> pl.Expr:
-    """Daily price-limit fraction: STAR 20%, ChiNext 20% from 2020-08-24, otherwise 10%."""
+    """Daily price-limit fraction: STAR (incl. ETFs) 20%, ChiNext 20% from 2020-08-24, else 10%."""
     code = pl.col(INSTRUMENT)
-    star = code.str.starts_with("SH688") | code.str.starts_with("SH689")
+    star = (
+        code.str.starts_with("SH688")
+        | code.str.starts_with("SH689")
+        | code.str.starts_with("SH588")
+        | code.str.starts_with("SH589")
+    )
     chinext = code.str.starts_with("SZ300") | code.str.starts_with("SZ301")
     return (
         pl.when(star)
@@ -243,7 +250,9 @@ def check_schema(frame: pl.DataFrame, schema: dict[str, pl.DataType], name: str)
         raise PanelError(f"{name} does not match the canonical schema")
 
 
-def sanity_checks(panel: pl.DataFrame) -> dict[str, JsonValue]:
+def sanity_checks(
+    panel: pl.DataFrame, *, raw_close_range: tuple[float, float] | None = None
+) -> dict[str, JsonValue]:
     """Ingest sanity checks (PLAN 6.2). Errors raise; flags are counted for the manifest."""
     check_schema(panel, PANEL_SCHEMA, "the panel")
     duplicates = panel.select(pl.struct(INSTRUMENT, DATE).is_duplicated().sum()).item()
@@ -258,7 +267,8 @@ def sanity_checks(panel: pl.DataFrame) -> dict[str, JsonValue]:
     if negative_volume:
         raise PanelError(f"{negative_volume} negative volumes")
     raw = panel.get_column("close_raw").drop_nulls()
-    low, high = RAW_CLOSE_RANGE
+    is_etf = bool(panel.get_column("in_industry_etf").any()) if panel.height else False
+    low, high = raw_close_range or (ETF_RAW_CLOSE_RANGE if is_etf else RAW_CLOSE_RANGE)
     in_range = ((raw >= low) & (raw <= high)).cast(pl.Float64).mean()
     share = float(in_range) if isinstance(in_range, float) else 0.0
     if share < RAW_CLOSE_SHARE_MIN:

@@ -1,0 +1,42 @@
+# Conservative integer cash debits round Flash CNY 0.8/2.8 per million up to 1/3.
+# All cached input is charged at the uncached rate for the cash guard.
+# Plan credits use the published full input and output rates before discounts.
+# https://docs.bigmodel.cn/cn/guide/start/pricing
+admission_mode: until_stopped
+authority: Owner requests one fixed and one adaptive trial each with GLM 5.3 Flash
+  and GLM 5.4 at maximum effort. All token traffic is under the original cumulative
+  CNY 200. Restrict this native route to its two named groups, with 36 requests per
+  arm and 32,768 output tokens per request.
+cash_input_micro_cny_per_token: 1
+cash_output_micro_cny_per_token: 3
+cash_package_micro_cny: 200000000
+concurrency: 1
+eligibility_authority: Owner confirmed DSH eligibility directly with Zhipu.
+endpoint: https://open.bigmodel.cn/api/coding/paas/v4/chat/completions
+ends_at: null
+funding: coding_plan
+id: formula-53flash-2026-11-26
+input_microcredits_per_token: 230
+max_microcredits: 25000000000
+max_requests: 567
+maximum_input_tokens: 1048576
+maximum_output_tokens: 32768
+model: glm-5.3-flash
+output_microcredits_per_token: 800
+platform: bigmodel-cn
+pricing_source: https://docs.bigmodel.cn/cn/coding-plan/overview
+pricing_verified_on: '2026-11-26'
+provider: glm_coding
+reasoning_effort: max
+reserved_connection_timeouts:
+- authority: Owner requests these fresh, independent formula trials. Preserve the
+    full historical timeout reserve and its immutable wire fingerprint.
+  call_sha256: 72efe09d51ec4710e3a9aec2df5257bfb7d7185ef679d79d29cb6641f687a425
+  groups:
+  - formula-53flash-fixed
+  - formula-53flash-adaptive
+  request_id: a56ac7e768ab433ca20f0523548d73b3
+  request_sha256: ffb88e05a6ba8b8d29c99275ea4847abbc39d22b480a515d28a3065749108eaf
+starts_at: '2026-11-26T00:00:00+08:00'
+subscription_tier: Pro
+transport: openai-completions

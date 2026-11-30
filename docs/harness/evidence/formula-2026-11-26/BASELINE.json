@@ -1,0 +1,19 @@
+{
+  "cumulative_micro_cny": 101185168,
+  "remaining_unreserved_micro_cny": 84724592,
+  "unresolved_micro_cny": 14090240,
+  "call_count": 501,
+  "states": {
+    "settled": 499,
+    "rejected_reserved": 1,
+    "unknown": 1
+  },
+  "prior_call_rows_sha256": "c128c7f4ba0e7af4a7400d4cb3deda1128c82d147c243656d18106b545d0608c",
+  "total_micro_cny": 200000000,
+  "study_order": [
+    "formula-53flash-fixed",
+    "formula-53flash-adaptive",
+    "formula-54-fixed",
+    "formula-54-adaptive"
+  ]
+}

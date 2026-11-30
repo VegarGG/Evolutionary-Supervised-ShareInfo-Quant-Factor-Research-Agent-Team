@@ -6,13 +6,46 @@ harness-check:
     uv run --project harness --locked ruff format --check harness
     node --check harness/dsh-plugin/index.js
     node --check harness/dsh-plugin/client.js
+    node --check harness/dsh-plugin/native-models.js
+    node --check harness/dsh-plugin/evo.js
     uv run --project harness --locked python scripts/check_licenses.py
 
 harness-test:
-    uv run --project harness --locked pytest -c harness/pyproject.toml harness/tests -q
+    PYTHONPATH=harness/src uv run --project harness --locked pytest -c harness/pyproject.toml harness/tests -q
+
+# Stage A campaign, paired: starts the evaluator daemon, waits until it reports ready, runs the
+# research generations, then stops the daemon and runs the final drain. Use this for a campaign.
+# Example: just harness-evo-paired --dataset csi300_s2 --campaign-id my-run --generations 2
+harness-evo-paired *args:
+    PYTHONPATH=harness/src uv run --project harness --locked python harness/scripts/run_evo_with_eval_daemon.py {{args}}
+
+# The plain name runs the paired launch too, so a campaign never starts without its evaluator.
+alias harness-evo := harness-evo-paired
+
+# Research runner alone, with no evaluator. Publications stay pending until an evaluator
+# processes them (harness-evo-eval --once). For debugging the research side only.
+harness-evo-research-only *args:
+    PYTHONPATH=harness/src uv run --project harness --locked python -m qfh_evo.runner {{args}}
+
+# Evaluator alone: --once, --daemon, --owner-unlock <record> or --accept-binding "<reason>".
+harness-evo-eval *args:
+    PYTHONPATH=harness/src uv run --project harness --locked python -m qfh_evo.evaluator {{args}}
+
+# Offline end-to-end smoke: real DSH binary, scripted models, synthetic data, no spend.
+harness-evo-smoke:
+    PYTHONPATH=harness/src uv run --project harness --locked python harness/scripts/evo_offline_smoke.py
+
+# Stage A spend controls on an explicit --ledger path: `status` is read-only, and
+# `authorize-stage-a` is the owner action that records provider and sublimit authority.
+harness-evo-spend *args:
+    PYTHONPATH=harness/src uv run --project harness --locked python -m qfh_evo.guard {{args}}
 
 harness-ui:
     PYTHONPATH=harness/src uv run --project harness --locked python harness/scripts/start_ui.py --install-plugin
+
+# Explicit operator launch; every model request still waits for an authorized window.
+harness-research-ui *args:
+    PYTHONPATH=harness/src uv run --project harness --locked python -m qfh_evo.ui {{args}}
 
 harness-data-plan *args:
     PYTHONPATH=harness/src uv run --project harness --locked python harness/scripts/data_pilot.py {{args}}

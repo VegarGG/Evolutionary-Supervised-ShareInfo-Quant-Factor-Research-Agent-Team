@@ -1,0 +1,7 @@
+epoch_id: stage_a_2022_2026
+version: '1'
+W0: {start: '2022-01-04', end: '2023-12-29'}
+W1: {start: '2024-02-05', end: '2024-11-29'}
+W2: {start: '2025-01-02', end: '2025-10-31'}
+W3: {start: '2025-12-01', end: '2026-10-30'}
+embargo_trading_days: 20

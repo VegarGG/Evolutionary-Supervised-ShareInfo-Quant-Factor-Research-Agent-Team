@@ -51,6 +51,46 @@ def test_reading_returns_the_written_frames(small_zones):
     }
 
 
+def _write_snapshot_with_columns(tmp_path, monkeypatch, world, source, columns):
+    data = SnapshotData(world.panel.select(columns), world.membership, world.calendar)
+    # Use the historical writer schema so the manifest, hashes and stored files agree.
+    with monkeypatch.context() as writer:
+        writer.setattr("qfr_core.data.snapshot.PANEL_SCHEMA", {c: PANEL_SCHEMA[c] for c in columns})
+        snapshot = write_snapshot(
+            tmp_path / "full", "full", data, SnapshotSource(source, None, None, {}, {}, {})
+        )
+    return read_snapshot(snapshot.path)
+
+
+def test_legacy_stock_panel_projects_etf_membership_without_rewriting(
+    small_zones, tmp_path, monkeypatch
+):
+    columns = [c for c in PANEL_SCHEMA if c != "in_industry_etf"]
+    snap = _write_snapshot_with_columns(tmp_path, monkeypatch, small_zones.world, "cn", columns)
+    assert snap.manifest.format == "qfr-snapshot/1" and len(snap.manifest.fields) == 19
+    assert all("in_industry_etf" not in pl.read_parquet_schema(p) for p in snap.panel_files())
+    for panel in (snap.scan_panel().collect().sort("instrument", "date"), snap.panel()):
+        assert list(panel.schema.items()) == list(PANEL_SCHEMA.items())
+        assert panel.select(columns).equals(small_zones.world.panel.select(columns))
+        assert panel["in_industry_etf"].to_list() == [False] * panel.height
+    # Reopening with verification detects any changes to the content-addressed files.
+    assert read_snapshot(snap.path).snapshot_id == snap.snapshot_id
+
+
+@pytest.mark.parametrize(
+    ("source", "missing"), [("cn_etf", ["in_industry_etf"]), ("cn", ["close", "in_industry_etf"])]
+)
+def test_other_missing_panel_columns_still_fail(
+    small_zones, tmp_path, monkeypatch, source, missing
+):
+    columns = [c for c in PANEL_SCHEMA if c not in missing]
+    snap = _write_snapshot_with_columns(tmp_path, monkeypatch, small_zones.world, source, columns)
+    with pytest.raises(pl.exceptions.ColumnNotFoundError, match=missing[0]):
+        snap.scan_panel().collect()
+    with pytest.raises(pl.exceptions.ColumnNotFoundError, match=missing[0]):
+        snap.panel()
+
+
 def test_rewriting_identical_content_is_idempotent(small_zones, tmp_path):
     world = small_zones.world
     data = SnapshotData(world.panel, world.membership, world.calendar)

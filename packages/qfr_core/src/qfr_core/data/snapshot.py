@@ -36,7 +36,7 @@ SNAPSHOT_FORMAT: Final = "qfr-snapshot/1"
 MANIFEST: Final = "manifest.json"
 CURRENT: Final = "current.json"
 Zone = Literal["full", "research"]
-Source = Literal["synthetic", "cn"]
+Source = Literal["synthetic", "cn", "cn_etf"]
 _HASH = r"^[0-9a-f]{64}$"
 _CHUNK = 1 << 20
 
@@ -155,9 +155,13 @@ class Snapshot:
         ]
 
     def scan_panel(self) -> pl.LazyFrame:
-        return pl.scan_parquet(self.panel_files(), hive_partitioning=False).select(
-            list(PANEL_SCHEMA)
-        )
+        panel = pl.scan_parquet(self.panel_files(), hive_partitioning=False)
+        if self.manifest.source != "cn_etf":
+            # Stock snapshots written before ETF support have no ETF members.
+            missing = PANEL_SCHEMA.keys() - panel.collect_schema().keys()
+            if missing == {"in_industry_etf"}:
+                panel = panel.with_columns(pl.lit(False).alias("in_industry_etf"))
+        return panel.select(list(PANEL_SCHEMA))
 
     def panel(self, columns: list[str] | None = None) -> pl.DataFrame:
         """The panel sorted by instrument and date, as the operator library requires."""

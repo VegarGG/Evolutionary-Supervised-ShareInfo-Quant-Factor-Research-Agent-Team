@@ -1,0 +1,85 @@
+{
+  "mode": "scripted local HTTP transport and synthetic data",
+  "provider_calls": 0,
+  "dsh_runtime": "0.2.2rc2",
+  "target_model": "glm-5.4",
+  "target_effort": "max",
+  "runs": [
+    {
+      "private_root": ".qfh-private/offline-runtime-smoke/formula-54-max-v2",
+      "compatibility": "native effort selector only",
+      "wire_request_sha256": {},
+      "settled_by_step": {},
+      "call_states": {},
+      "wire_settings": [],
+      "ui_terminal": {
+        "at": "2026-11-27T01:46:42.993Z",
+        "result": "Failed"
+      },
+      "relay_refusals": [
+        "request must use the frozen reasoning effort"
+      ]
+    },
+    {
+      "private_root": ".qfh-private/offline-runtime-smoke/formula-54-max-v3",
+      "compatibility": "native effort selector and explicit supportsReasoningEffort",
+      "wire_request_sha256": {
+        "068b4ef68d534484ab27f1cc7b46755a": "dc02b772badc6a09c39fbd820b34758417db4f273fa78f15ef090a89fd022dc2",
+        "06cba1f576bb4eff8ddce8ab0a63fd53": "9385f4a52cb71708f3a018a344332c48efba528459a8f988fc95b6314b7d8b4e",
+        "0c936c6e755e436c956f8e88d9dfa6ff": "6b1b7bf928908c0780d227d0f1c58d16677909fd3fede0bd40032022acfd0504",
+        "1f087d112bb34d40b4a75cfebf1d3f4a": "f02bce0815c3517c57bb4c543691e3b04326e149653a7da960bf771d33973943",
+        "308e4f73fd524b6da5077d38822663ce": "98927a73478b1f746684470b9c13cf6a46f424628bedf392f93edbad089135a6",
+        "31bdc75283b54490ab0923950bbaad7e": "bd672c50024c8635ead0055f5bdf8e6fca3f8f6f7f335f99ee1a891357f753d7",
+        "40437693c75e4c4a8d62b53fc1590c90": "4f64da41582883ba05d06951427682ab3ff97344026adb0e5cf417202ef4f3e5",
+        "4b04c48aefe547a9b0096ddced7e034c": "95f02ab31396f6383c2d421eee8cac006d8a155e9ce4ae39f32b06226ebed46b",
+        "4d11a97a108b4184849d8ac2d547c306": "2c2dda90b9781a20377fd7565e608064856d0338c49df8fb9bfc55edaae1e010",
+        "5364e3ae5f4c429d9816209845d3c03a": "9b34d48da1fe1e32b4fe8e773419dde4adaf850d6370aaf7f09e8f418f6d8805",
+        "799859fad8af4b71924d9cfb6a8f5c35": "70d84489f52eb5cfbb103421b63283bec1a0e91aeee0769bc194fc2d147df227",
+        "88b9c8f43997475480e32963ada0d875": "e66ff15ece35494728fab13f3028cc2a4c7d6cbdbf1e1f2f0d5931a6e7ddcddf",
+        "a3938b580338405485c6b5099bc97788": "dbc73637aa4092d20d2ec9dc05261827df10787b2a8a51fff31cac76a78562a7",
+        "a6eafccde6384bf7b6df524a8031268c": "29c5f1ca8d7cab1ff47005d47a9eed02af9c6624504865eb2e549e0eca5b9eeb",
+        "ae1550c05ed64279a8bd18dffc4cd0e9": "accd4ad43ed2dd3e2144ab5d86d4c928c31d9897a59f49fa7832023dca8d42fe",
+        "b476de12c8ee430da798cd10b7672d03": "5747e64c68e2736b408570d9943b94c6e0aa20d5c49454ac66ad9616eeb687db",
+        "bb34219812b64bb386b619c160e23104": "e08fe4ea395015069a746fd93023951cb80a2f9e49ca8b770c31c15371e0b79f",
+        "bd123e33753840a0b4194b33d62a883d": "45bd8e09f70fe6f239554d6e63c959a526577cbafe542941b29711e072e11cfb",
+        "c612e289baf74602bbf991628456d956": "b32cc0e3783f3b65476d44de9697c50bac1e7161a004ca11f5967f8ebd2677c5",
+        "cdfd0f8af82c48c5a8b8b6c44d6a0e87": "32c783b5769fd10c1244bf62153b3fff4c1fb44efef18dabfcca90b2f1efae27",
+        "e1a37ec0b48a449e9afeea4a2fa38601": "32a5215a67ecca2737c0eb493bbf683e1ab02a1d7d998bbd65f238bfeb03a3bc",
+        "eb289333f6c841a2985b9ec22c6cf1e6": "51d56ba5cbd08d9f71da8b02fb31d9a73f194317400022cf78a6d2e4ce2e05af",
+        "f538dca470394042b4adb9fe257ad614": "ee7043dd94365dcca1241e217589f3b53b86dbe49cab3ce36617a73106e54532",
+        "f9cbd5254f2d42f09a22507c0449d58e": "38b2383635a9ad5c0de0290b16147d27606e84e348239dcdea382a64f06a1fd0",
+        "faee7df303be44bb9896f5b48ff6a338": "71bfad72f96c87a8b59bad83c34901805481fe23bef1950ebe830ae63c5910fe",
+        "fd7768839b024d96bec6c5e7ef1fe282": "4f9bf12980cd7b03c70eb828dc9fdcb295ecc41bfafb8af8f14ab382cbd5f646"
+      },
+      "settled_by_step": {
+        "case:offline-case:author-2": 2,
+        "case:offline-case:author-2:ack": 1,
+        "case:offline-case:author-4": 2,
+        "case:offline-case:author-4:ack": 1,
+        "case:offline-case:reviewer-1": 6,
+        "case:offline-case:reviewer-1:ack": 1,
+        "case:offline-case:reviewer-3": 2,
+        "case:offline-case:reviewer-3:ack": 1,
+        "case:offline-case:reviewer-5": 2,
+        "case:offline-case:reviewer-5:ack": 1,
+        "case:offline-case:supervisor": 7
+      },
+      "call_states": {
+        "settled": 26
+      },
+      "wire_settings": [
+        {
+          "model": "glm-5.4",
+          "reasoning_effort": "max",
+          "thinking_type": "enabled",
+          "max_tokens": 32768
+        }
+      ],
+      "ui_terminal": {
+        "at": "2026-11-27T01:49:05.369Z",
+        "result": "Completed in 3s"
+      },
+      "relay_refusals": []
+    }
+  ]
+}
