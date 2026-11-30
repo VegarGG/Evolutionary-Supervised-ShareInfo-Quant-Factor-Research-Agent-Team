@@ -19,9 +19,12 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 from deepseek_harness import DeepSeekHarness
@@ -36,10 +39,25 @@ from qfh_evo.datasets import DATASET_SPECS, REPO_ROOT
 from qfh_evo.guard import (
     MultiRouteGuardProxy,
     StageASpendLedger,
+    is_canonical_ledger_path,
     load_evo_roles_config,
-    make_default_campaign_ledger,
+    open_campaign_ledger,
 )
 from qfh_evo.protocol_card import build_public_protocol_card
+
+# The only value a DSH child ever holds as a model credential is the guard's loopback relay
+# key. Upstream credentials stay in the guard process.
+RELAY_KEY_PREFIX = "sk-qfh-evo-"
+DRY_RUN_RELAY_KEY = RELAY_KEY_PREFIX + "dry-run-placeholder"
+OFFLINE_UPSTREAM_KEY = "offline-scripted-upstream-key"
+DSH_CREDENTIAL_REFS = ("ZAI_CODING_CN_API_KEY", "DEEPSEEK_API_KEY")
+_SENSITIVE_ENV = re.compile(
+    r"(?i)(api[_-]?key|token|secret|password|passwd|credential|authorization|cookie|private[_-]?key)"
+)
+_PROVIDER_ENDPOINT_ENV = re.compile(
+    r"(?i)^(DEEPSEEK|ANTHROPIC|OPENAI|ZAI|ZHIPU|BIGMODEL|GLM|MOONSHOT|KIMI)_"
+    r"[A-Z0-9_]*(URL|BASE|ENDPOINT|HOST)$"
+)
 
 EVO_TOOLS = {
     "archive_status",
@@ -114,46 +132,269 @@ def read_rtf_secret(rtf_path: Path) -> str:
     return tokens[-1]
 
 
-def load_credentials(private_dir: Path, secrets_dir: Path | None = None) -> dict[str, str]:
-    """Load credentials from DSH store and/or operator secrets folder without logging values."""
+def load_credentials(
+    private_dir: Path,
+    secrets_dir: Path | None = None,
+    refs: Iterable[str] | None = None,
+) -> dict[str, str]:
+    """Load upstream credentials for the guard process only, without logging values.
+
+    `refs` limits the read to the credential references the active profile needs, so a
+    GLM-only campaign never reads the DeepSeek key.
+    """
+    wanted = set(DSH_CREDENTIAL_REFS if refs is None else refs)
     creds: dict[str, str] = {}
     dsh_cred_file = private_dir / "research-ui-home/.credentials.yaml"
     if dsh_cred_file.is_file():
         store = yaml.safe_load(dsh_cred_file.read_text(encoding="utf-8")) or {}
-        refs = store.get("refs") or {}
-        for k in ("ZAI_CODING_CN_API_KEY", "DEEPSEEK_API_KEY"):
-            if isinstance(refs.get(k), str) and refs[k].strip():
-                creds[k] = refs[k].strip()
+        stored = store.get("refs") or {}
+        for k in DSH_CREDENTIAL_REFS:
+            if k in wanted and isinstance(stored.get(k), str) and stored[k].strip():
+                creds[k] = stored[k].strip()
 
     sdir = secrets_dir or (REPO_ROOT.parent / "secrets")
     if sdir.is_dir():
         glm_rtf = sdir / "glm_coding_plan_key.rtf"
-        if "ZAI_CODING_CN_API_KEY" not in creds and glm_rtf.is_file():
+        if (
+            "ZAI_CODING_CN_API_KEY" in wanted
+            and "ZAI_CODING_CN_API_KEY" not in creds
+            and glm_rtf.is_file()
+        ):
             creds["ZAI_CODING_CN_API_KEY"] = read_rtf_secret(glm_rtf)
         ds_rtf = sdir / "deepseek_QFR_key.rtf"
-        if "DEEPSEEK_API_KEY" not in creds and ds_rtf.is_file():
+        if "DEEPSEEK_API_KEY" in wanted and "DEEPSEEK_API_KEY" not in creds and ds_rtf.is_file():
             creds["DEEPSEEK_API_KEY"] = read_rtf_secret(ds_rtf)
     return creds
 
 
-def ensure_dsh_credential_store(dsh_home: Path, creds: dict[str, str]) -> None:
+def ensure_dsh_credential_store(dsh_home: Path, relay_key: str) -> Path:
+    """Write a DSH credential store that holds the guard's loopback relay key and nothing else.
+
+    DSH only talks to the loopback guard, and the guard injects the upstream credential
+    from its own memory. The file is replaced as a whole, so an upstream key that an earlier
+    version of this harness copied into the same folder is removed.
+    """
+    if not isinstance(relay_key, str) or not relay_key.startswith(RELAY_KEY_PREFIX):
+        raise ValueError("only the guard's loopback relay key may enter a DSH credential store")
     dsh_home.mkdir(parents=True, mode=0o700, exist_ok=True)
     path = dsh_home / ".credentials.yaml"
-    store = (
-        yaml.safe_load(path.read_text(encoding="utf-8"))
-        if path.exists()
-        else {"version": 1, "refs": {}}
+    store = {"version": 1, "refs": {ref: relay_key for ref in DSH_CREDENTIAL_REFS}}
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(yaml.safe_dump(store))
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    path.chmod(0o600)
+    return path
+
+
+def profile_models(roles_cfg: dict[str, Any], profile_name: str) -> set[str]:
+    """Models the active profile routes to. The guard admits no other model."""
+    profiles = roles_cfg["profiles"]
+    if profile_name not in profiles:
+        raise ValueError(f"unknown profile {profile_name}; choose from {sorted(profiles)}")
+    return {str(role["model"]) for role in profiles[profile_name]["roles"].values()}
+
+
+def profile_credential_refs(roles_cfg: dict[str, Any], profile_name: str) -> set[str]:
+    models = roles_cfg["models"]
+    return {str(models[m]["credential_ref"]) for m in profile_models(roles_cfg, profile_name)}
+
+
+def require_loopback_url(url: str) -> str:
+    """Refuse any DSH model or tool endpoint that is not http://127.0.0.1:<port>."""
+    parts = urlsplit(url)
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if (
+        parts.scheme != "http"
+        or parts.hostname != "127.0.0.1"
+        or port is None
+        or parts.username is not None
+        or parts.password is not None
+    ):
+        raise ValueError("DSH endpoints must be pinned to http://127.0.0.1:<port>")
+    return url
+
+
+def build_dsh_child_env(
+    *,
+    dsh_home: Path,
+    relay_key: str | None = None,
+    anthropic_base_url: str | None = None,
+    base_env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """The one environment for every DSH child process (SDK runner, web UI, plugin install).
+
+    The DSH SDK merges its `env` over the parent environment, so an inherited variable can
+    only be blanked, never removed. Every variable whose name looks like a credential or a
+    provider endpoint is blanked. The DeepSeek transport is pinned to the loopback guard and
+    receives the relay key.
+    """
+    source = os.environ if base_env is None else base_env
+    env = {
+        name: "" if _SENSITIVE_ENV.search(name) or _PROVIDER_ENDPOINT_ENV.match(name) else value
+        for name, value in source.items()
+    }
+    kept = [
+        host.strip()
+        for name in ("NO_PROXY", "no_proxy")
+        for host in source.get(name, "").split(",")
+        if host.strip()
+    ]
+    no_proxy = ",".join(dict.fromkeys(["127.0.0.1", "localhost", *kept]))
+    env["NO_PROXY"] = env["no_proxy"] = no_proxy
+    env.update(
+        {
+            "PATH": _toolchain_path(),
+            "DSH_HOME": str(dsh_home),
+            "DSH_TELEMETRY_MODE": "DISABLED",
+            "OTEL_SDK_DISABLED": "true",
+            "DSH_PRIMARY_RUNTIME": "",
+            "ANTHROPIC_API_KEY": "",
+            "OPENAI_API_KEY": "",
+            "ZAI_CODING_CN_API_KEY": relay_key or "",
+            "DEEPSEEK_API_KEY": relay_key or "",
+            "DEEPSEEK_BASE_URL": require_loopback_url(anthropic_base_url)
+            if anthropic_base_url
+            else "",
+        }
     )
-    store.setdefault("version", 1)
-    store.setdefault("refs", {})
-    changed = False
-    for k, v in creds.items():
-        if v and store["refs"].get(k) != v:
-            store["refs"][k] = v
-            changed = True
-    if changed or not path.exists():
-        path.write_text(yaml.safe_dump(store), encoding="utf-8")
-        path.chmod(0o600)
+    return env
+
+
+def open_stage_a_ledger(
+    *,
+    private_dir: Path,
+    roles_cfg: dict[str, Any],
+    campaign_id: str,
+    sublimit_cny: float | None,
+    ledger_override: Ledger | None,
+    offline: bool,
+) -> StageASpendLedger:
+    """Bind a campaign to its spend ledger.
+
+    Live modes (real credentials) open the existing canonical ledger and require a recorded
+    owner authority. They never create a ledger, so a new --private path cannot restart the
+    cumulative accounting. Only the offline scripted mode takes a ledger from the caller, and
+    that ledger must be an explicit synthetic file outside the canonical location.
+    """
+    if sublimit_cny is not None and sublimit_cny <= 0:
+        raise ValueError("--sublimit-cny must be positive; it can only tighten the Stage A limit")
+    if offline:
+        if ledger_override is None:
+            raise ValueError(
+                "offline mode needs an explicit synthetic ledger (qfh_evo.guard."
+                "make_synthetic_ledger); it never opens or creates the campaign ledger"
+            )
+        if is_canonical_ledger_path(ledger_override.path):
+            raise ValueError("offline mode must not use the canonical campaign ledger path")
+        base_ledger = ledger_override
+    else:
+        if ledger_override is not None:
+            raise ValueError("live mode always uses the existing canonical campaign ledger")
+        base_ledger = open_campaign_ledger(private_dir)
+    sub_micro = int(round(sublimit_cny * 1_000_000)) if sublimit_cny is not None else None
+    return StageASpendLedger(
+        base_ledger,
+        roles_cfg,
+        campaign_id,
+        sublimit_micro_cny=sub_micro,
+        require_recorded_authority=not offline,
+    )
+
+
+def resolve_upstream_credentials(
+    private_dir: Path, roles_cfg: dict[str, Any], profile_name: str, *, offline: bool
+) -> dict[str, str]:
+    """Upstream credentials for the guard process: only the references the profile needs.
+
+    Offline mode reads nothing and returns a placeholder that no provider accepts.
+    """
+    needed = profile_credential_refs(roles_cfg, profile_name)
+    if offline:
+        return dict.fromkeys(sorted(needed), OFFLINE_UPSTREAM_KEY)
+    creds = load_credentials(private_dir, refs=needed)
+    missing = sorted(needed - set(creds))
+    if missing:
+        raise RuntimeError(
+            f"missing credential for {', '.join(missing)}; enter it in DSH Settings before a "
+            "live run"
+        )
+    return {ref: creds[ref] for ref in sorted(needed)}
+
+
+def build_stage_a_guard(
+    *,
+    evo_ledger: StageASpendLedger,
+    roles_cfg: dict[str, Any],
+    profile_name: str,
+    wire_dir: Path,
+    credentials: dict[str, str],
+    http_client_factory=None,
+    bind_server: bool = True,
+) -> MultiRouteGuardProxy:
+    """The single guard configuration shared by the SDK runner and the web UI."""
+    return MultiRouteGuardProxy(
+        ledger=evo_ledger,
+        wire_dir=wire_dir,
+        allowed_models=profile_models(roles_cfg, profile_name),
+        allowed_tools=set(EVO_TOOLS),
+        credentials=credentials,
+        http_client_factory=http_client_factory,
+        bind_server=bind_server,
+    )
+
+
+@dataclass(frozen=True)
+class DshSessionConfig:
+    """What a DSH child needs: its patch file, the role routing and its environment."""
+
+    patch_file: Path
+    routing: dict[str, Any]
+    env: dict[str, str]
+    credential_store: Path
+
+
+def configure_dsh_session(
+    *,
+    dsh_home: Path,
+    patch_file: Path,
+    roles_cfg: dict[str, Any],
+    profile_name: str,
+    daemon_url: str,
+    daemon_token: str,
+    relay_url: str,
+    anthropic_base_url: str,
+    relay_key: str,
+    include_web_overrides: bool = False,
+) -> DshSessionConfig:
+    """Write the relay-key-only credential store and the DSH patch, and build the child env.
+
+    Shared by the SDK runner, the web UI and its dry run, so the three cannot drift apart.
+    """
+    for url in (daemon_url, relay_url, anthropic_base_url):
+        require_loopback_url(url)
+    store = ensure_dsh_credential_store(dsh_home, relay_key)
+    routing = write_dsh_evo_patch(
+        patch_file,
+        roles_cfg=roles_cfg,
+        profile_name=profile_name,
+        daemon_url=daemon_url,
+        daemon_token=daemon_token,
+        relay_url=relay_url,
+        relay_key=relay_key,
+        include_web_overrides=include_web_overrides,
+    )
+    env = build_dsh_child_env(
+        dsh_home=dsh_home, relay_key=relay_key, anthropic_base_url=anthropic_base_url
+    )
+    return DshSessionConfig(patch_file=patch_file, routing=routing, env=env, credential_store=store)
 
 
 def write_dsh_evo_patch(
@@ -351,14 +592,7 @@ def _toolchain_path() -> str:
 
 def install_dsh_plugin(dsh_bin: Path, dsh_home: Path, profile: str = "sdk") -> None:
     plugin_dir = REPO_ROOT / "harness/dsh-plugin"
-    env = {
-        **os.environ,
-        "PATH": _toolchain_path(),
-        "DSH_HOME": str(dsh_home),
-        "DSH_TELEMETRY_MODE": "DISABLED",
-        "OTEL_SDK_DISABLED": "true",
-        "DSH_PRIMARY_RUNTIME": "",
-    }
+    env = build_dsh_child_env(dsh_home=dsh_home)
     for cmd_args in (["add", f"file:{plugin_dir}"], ["link", str(plugin_dir)]):
         proc = subprocess.run(
             [str(dsh_bin), "plugin", "--profile", profile, *cmd_args],
@@ -393,6 +627,18 @@ def run_evolution_campaign(
     )
     protocol_id = str(pub_card["protocol"]["protocol_id"])
 
+    # Spend authority and credentials are checked before any campaign state is created.
+    offline = http_client_factory is not None
+    evo_ledger = open_stage_a_ledger(
+        private_dir=private_dir,
+        roles_cfg=roles_cfg,
+        campaign_id=campaign_id,
+        sublimit_cny=sublimit_cny,
+        ledger_override=ledger_override,
+        offline=offline,
+    )
+    creds = resolve_upstream_credentials(private_dir, roles_cfg, profile_name, offline=offline)
+
     zones = ZoneDirs.under(private_dir / dspec["dir"] / "snapshots")
     res_snap_path = current_snapshot(zones.research)
 
@@ -422,17 +668,6 @@ def run_evolution_campaign(
         dataset_label=dspec["label"],
     )
 
-    base_ledger = ledger_override or make_default_campaign_ledger(private_dir)
-    sub_micro = int(round(sublimit_cny * 1_000_000)) if sublimit_cny is not None else None
-    evo_ledger = StageASpendLedger(
-        base_ledger, roles_cfg, campaign_id, sublimit_micro_cny=sub_micro
-    )
-
-    creds = (
-        {"ZAI_CODING_CN_API_KEY": "offline-key", "DEEPSEEK_API_KEY": "offline-key"}
-        if http_client_factory is not None
-        else load_credentials(private_dir)
-    )
     dsh_bin = Path(sys.executable).with_name("dsh")
     install_dsh_plugin(dsh_bin, dsh_home, profile="sdk")
 
@@ -441,32 +676,28 @@ def run_evolution_campaign(
 
     with (
         ResearchDaemonServer(daemon_state) as daemon,
-        MultiRouteGuardProxy(
-            ledger=evo_ledger,
+        build_stage_a_guard(
+            evo_ledger=evo_ledger,
+            roles_cfg=roles_cfg,
+            profile_name=profile_name,
             wire_dir=camp_root / "wire",
-            allowed_models=set(roles_cfg["models"].keys()),
-            allowed_tools=EVO_TOOLS,
             credentials=creds,
             http_client_factory=http_client_factory,
         ) as guard,
     ):
-        ensure_dsh_credential_store(
-            dsh_home,
-            {
-                "ZAI_CODING_CN_API_KEY": creds.get("ZAI_CODING_CN_API_KEY", ""),
-                "DEEPSEEK_API_KEY": guard.local_key,
-            },
-        )
-        patch_file = camp_root / "evo-sdk.patch.yml"
-        routing = write_dsh_evo_patch(
-            patch_file,
+        session_cfg = configure_dsh_session(
+            dsh_home=dsh_home,
+            patch_file=camp_root / "evo-sdk.patch.yml",
             roles_cfg=roles_cfg,
             profile_name=profile_name,
             daemon_url=daemon.url,
             daemon_token=daemon_state.token,
             relay_url=guard.base_url,
+            anthropic_base_url=guard.anthropic_base_url,
             relay_key=guard.local_key,
         )
+        patch_file = session_cfg.patch_file
+        routing = session_cfg.routing
         orch = routing["orchestrator"]
 
         for gen_idx in range(1, generations + 1):
@@ -504,14 +735,7 @@ def run_evolution_campaign(
                 reasoning_effort=orch["effective_effort"] or None,
                 base_url=guard.anthropic_base_url,
                 api_key=guard.local_key,
-                env={
-                    "PATH": _toolchain_path(),
-                    "DSH_TELEMETRY_MODE": "DISABLED",
-                    "OTEL_SDK_DISABLED": "true",
-                    "DSH_PRIMARY_RUNTIME": "",
-                    "ANTHROPIC_API_KEY": "",
-                    "OPENAI_API_KEY": "",
-                },
+                env=session_cfg.env,
                 request_timeout_seconds=600.0,
                 shutdown_timeout_seconds=15.0,
             ) as harness:
