@@ -12,7 +12,10 @@ Workers, with `deepseek-v4-pro` / `deepseek-flash` profiles built in), and an
 independent evaluator. Routine polling admits confirmation after a development pass.
 A separate owner action unlocks the final holdout for a confirmed candidate. Research
 tools expose W1 development feedback. The [November 30 decision record](docs/decisions.md#2026-11-30--post-stage-a-quantitative-remediation)
-describes the revised W0 screen, trial accounting and requirements for new datasets.
+describes the revised W0 screen, trial accounting and requirements for new datasets. The
+[systems hardening record](docs/decisions.md#2026-11-30--post-stage-a-systems-hardening)
+of the same day covers the spend authority, the publication and evaluator boundary,
+daemon sessions and the dataset build rules.
 
 See the [Stage A Final Campaign Report & Production-Readiness Gap Analysis](docs/harness/STAGE_A_FINAL_REPORT_2026-11-27.md)
 (and earlier [Stage A Architecture Report](docs/harness/STAGE_A_EVOLUTION_2026-11-26.md))
@@ -21,8 +24,9 @@ CSI300 subset and `cn_etf_e1` 20-ETF Chinese industry universe, plus
 `RiceQuantEtfConnector` and `IfindEtfConnector`), multi-generation lineage, and
 accounting:
 
-- **Offline checks**: 68 harness unit tests, 716 core/ingest/metric/workbench
-  tests, and a dual-profile 2-generation native DSH SDK smoke test
+- **Offline checks**: 238 harness tests, 951 repository tests outside the
+  database and deployment suites (80 of them on the ETF and stock-subset
+  builders), and a dual-profile 2-generation native DSH SDK smoke test
   (`evo_offline_smoke.py` covering `glm_hetero` and `deepseek_glm_hybrid` with
   out-of-process `IndependentEvaluator`) pass with zero network access.
 - **Live multi-generation evolutionary runs (11 total campaigns; 309/309 settled
@@ -42,6 +46,22 @@ accounting:
   recorded calls (`0` pending), **161.281090 CNY** accounted, **14.633400 CNY**
   reserved, and **24.085510 CNY** unreserved under the unchanged **200.00 CNY**
   ceiling (**59.078753 CNY** used/reserved of the **65.00 CNY** Stage A sublimit).
+- **Datasets (both frozen)**: `csi300_s1` comes from the
+  `chenditc/investment_data` Qlib archive. `cn_etf_e1` comes from the public
+  Tencent feed (`public_tencent`) and is a historical Stage A artifact only:
+  its price adjustment is wrong for three dividend-paying funds, its `$vwap`
+  and `$amount` are synthetic, and its universe is a hand-written list
+  (Section 2.3 of the final report).
+- **Holdout**: Stage A computed the `W3` window `2025-12-01..2026-10-30` into
+  owner-private files for every published candidate, and a tracked report
+  disclosed two of those values until they were removed on 30 November. That
+  window is retired from future confirmatory claims
+  ([decision record](docs/decisions.md#retired-holdout-window-and-frozen-cn_etf_e1)).
+- **Live runs** are refused until the owner records a Stage A authority
+  (providers and sublimit) in the shared ledger. A provider-admission record
+  alone never admits one. A command line can only tighten that sublimit, and
+  live modes never create a ledger. No paid campaign runs without explicit
+  owner direction.
 
 Earlier pre-overhaul prose-equivalence trials are archived at tag
 `archive/formula-matrix-paused-2026-11-26` (`harness/archive/`). The
@@ -220,10 +240,16 @@ port 3080. Use its authenticated bootstrap link printed locally. In Settings →
 Research data, select BaoStock, iFind or RQData. Saving a credential sends no
 provider request. This setup profile has model providers disabled; guarded live
 experiments use the separate SDK runner, as described in [harness/README.md](harness/README.md).
-The active interactive research UI entry point (`qfh_evo.ui`, W0 research zone
-only) launches via `just harness-research-ui --private .qfh-private --dataset csi300_s1 --install-plugin`,
-and the decoupled out-of-process evaluator runs via `just harness-evo-eval`
-(`python -m qfh_evo.evaluator`). Earlier diagnostic case/adaptive `start_research_ui.py`
+A Stage A campaign starts with `just harness-evo` (an alias of
+`just harness-evo-paired`), which launches the research runner together with its
+supervised out-of-process evaluator. `just harness-evo-research-only` runs the
+research side alone for debugging, `just harness-evo-eval` runs the evaluator
+alone (`python -m qfh_evo.evaluator`), `just harness-evo-smoke` runs the offline
+smoke, and `just harness-evo-spend status --ledger <path>` prints the Stage A
+spend controls without changing anything. The interactive research UI entry
+point (`qfh_evo.ui`, W0 research zone only) launches via
+`just harness-research-ui --private .qfh-private --dataset csi300_s1 --install-plugin`.
+Earlier diagnostic case/adaptive `start_research_ui.py`
 packages are archived under `harness/archive/scripts/`, retaining their recorded
 ledger reservations and caps in [harness/README.md](harness/README.md) and the
 [adaptive review record](docs/harness/FINAL_OUTPUT_REVIEW_2026-11-13.md); the

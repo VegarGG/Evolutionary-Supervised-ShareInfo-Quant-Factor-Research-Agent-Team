@@ -4,17 +4,27 @@ Routine polls apply W1 development gates and then sealed W2 confirmation.
 Diagnostic feedback comes only from W1. An explicit, owner-private record
 opens the holdout for one previously confirmed version. Trial counts come from
 read-only W0 ledgers, official evaluations and pending outbox publications.
+
+Boundary plumbing. Every outbox entry is checked against the strict manifest contract before
+anything is evaluated. An entry that fails is recorded in the owner-private ledger, answered
+with an enum-only `invalid_manifest` report and moved to an owner-private quarantine folder.
+One evaluator at a time holds the lock file of an owner-private directory. The official
+ledger is bound to one snapshot pair, protocol, epoch and qfr_core source digest, and an
+evaluator with a different binding refuses to continue it.
 """
 
 from __future__ import annotations
 
 import ast
+import fcntl
 import hashlib
 import importlib.metadata
 import json
+import os
 import re
 import sqlite3
 from bisect import bisect_left
+from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -45,7 +55,52 @@ from qfr_core.operators import evaluate
 from qfr_core.operators import kernels as operator_kernels
 from qfr_core.operators import panel as operator_panel
 
+from qfh_evo import ipc as ipc_module
+from qfh_evo.eventlog import get_event_log
+from qfh_evo.ipc import (
+    EVALUATOR_STATUS_FILE,
+    EVALUATOR_STATUS_SCHEMA,
+    INVALID_MANIFEST_TIER,
+    RELEASED_REPORT_SCHEMA,
+    RELEASED_VISIBILITY,
+    EvaluatorStatus,
+    ManifestError,
+    ManifestRejection,
+    OutboxManifest,
+    ReleasedReport,
+    atomic_write_bytes,
+    candidate_id_from_filename,
+    decode_manifest,
+    is_candidate_id,
+    read_regular_file,
+    sha256_hex,
+)
 from qfh_evo.protocol_card import load_screening_config, validate_factor_fields
+from qfh_evo.systems import EvaluatorSettings, load_systems_config
+
+# A binding field outside this set identifies the data, protocol or epoch a ledger belongs to.
+# It can never be re-bound: a different value means a different campaign ledger.
+_REBINDABLE_BINDING_FIELDS = frozenset({"qfr_core_source_sha256"})
+
+
+class EvaluatorRefusal(RuntimeError):
+    """The evaluator declines to run. Nothing in the outbox or the ledger was changed."""
+
+    exit_code = 2
+
+
+class EvaluatorLockError(EvaluatorRefusal):
+    """Another evaluator process holds this owner-private directory."""
+
+    exit_code = 3
+
+
+class LedgerBindingError(EvaluatorRefusal):
+    """The official trial ledger belongs to different data, protocol, epoch or metric code."""
+
+
+class EvaluatorConfigError(EvaluatorRefusal):
+    """The evaluator has no way to verify the research/full snapshot pairing."""
 
 
 def _eval_flags_for_window(
@@ -155,12 +210,44 @@ def _acceptance_gate(
     )
 
 
-def compute_evaluator_code_version() -> str:
-    """Return a deterministic identifier binding evaluator code + qfr-core package version."""
+def compute_qfr_core_source_digest() -> str:
+    """SHA-256 over every Python source file of the qfr_core package that is imported here.
+
+    qfr_core is installed editable, so its package version stays the same when a metric,
+    operator, backtest or snapshot module is edited. This digest changes with any such edit.
+    Each file contributes its package-relative path and its bytes, in sorted path order.
+    """
+    import qfr_core
+
+    root = Path(qfr_core.__file__).resolve().parent
+    digest = hashlib.sha256()
+    sources = sorted(
+        (path.relative_to(root).as_posix(), path)
+        for path in root.rglob("*.py")
+        if "__pycache__" not in path.parts
+    )
+    for relative, path in sources:
+        name = relative.encode("utf-8")
+        data = path.read_bytes()
+        digest.update(len(name).to_bytes(8, "big"))
+        digest.update(name)
+        digest.update(len(data).to_bytes(8, "big"))
+        digest.update(data)
+    return digest.hexdigest()
+
+
+def compute_evaluator_code_version(qfr_core_source_sha256: str | None = None) -> str:
+    """Return a deterministic identifier binding evaluator code and the qfr_core source in use.
+
+    The digest covers this module, the IPC wire contract, every qfr_core source file and the
+    diagnostic-flag settings, so an edit to the editable qfr_core checkout changes the version
+    even though the package version string does not.
+    """
     qfr_ver = importlib.metadata.version("qfr-core")
     digest = hashlib.sha256()
-    for source in (__file__, factor_module.__file__, stats_module.__file__):
-        digest.update(Path(source).read_bytes())
+    for source in (__file__, ipc_module.__file__):
+        digest.update(hashlib.sha256(Path(source).read_bytes()).digest())
+    digest.update((qfr_core_source_sha256 or compute_qfr_core_source_digest()).encode())
     digest.update(canonical_json(load_screening_config()["diagnostic_flags"]).encode())
     src_sha = digest.hexdigest()[:12]
     return f"qfh-evo-evaluator/2/{qfr_ver}+{src_sha}"
@@ -220,20 +307,34 @@ class IndependentEvaluator:
         campaigns_root: Path | None = None,
         promoted_library: Path | None = None,
         default_promoted_library: Path | None = None,
+        settings: EvaluatorSettings | None = None,
     ) -> None:
         self.snapshot = read_snapshot(full_snapshot_path, verify=True)
         if self.snapshot.manifest.zone != "full":
             raise ValueError("IndependentEvaluator requires a full-zone snapshot")
+        self.settings = settings or load_systems_config().evaluator
+        self._log = get_event_log("qfh-evo-evaluator", "eval")
         self.protocol = protocol
         self.protocol_version = str(protocol["version"])
         self.protocol_sha256 = hashlib.sha256(canonical_json(protocol).encode("utf-8")).hexdigest()
-        self.evaluator_code_version = compute_evaluator_code_version()
+        self.qfr_core_source_sha256 = compute_qfr_core_source_digest()
+        self.evaluator_code_version = compute_evaluator_code_version(self.qfr_core_source_sha256)
         self.epoch = epoch
         self.outbox_dir = outbox_dir
         self.feedback_dir = feedback_dir
         self.owner_private_dir = owner_private_dir
         self.feedback_dir.mkdir(parents=True, exist_ok=True)
         (self.owner_private_dir / "owner_evidence").mkdir(parents=True, mode=0o700, exist_ok=True)
+        self.quarantine_dir = self.owner_private_dir / "quarantine"
+        self.lock_path = self.owner_private_dir / "evaluator.lock"
+        self.status_path = self.feedback_dir / EVALUATOR_STATUS_FILE
+        # The research zone that sits beside this full snapshot (<root>/full/<id> and
+        # <root>/research/<id>). Used to verify lineage only when no research id is pinned.
+        self._research_zone_dir = Path(full_snapshot_path).resolve().parent.parent / "research"
+        self._paired_research: dict[str, bool] = {}
+        self._lock_fd: int | None = None
+        self._evaluation_attempts: dict[str, int] = {}
+        self._warned: set[tuple[str, str]] = set()
 
         self.eligibility = Eligibility.from_protocol(protocol["universe"], protocol["eligibility"])
         self.limits = DslLimits.from_protocol(protocol["dsl"])
@@ -253,63 +354,148 @@ class IndependentEvaluator:
         self.flags_cfg = load_screening_config()["diagnostic_flags"]
 
         self.ledger_path = self.owner_private_dir / "official_trial_ledger.sqlite3"
-        self._init_ledger()
+        # A ledger that predates bindings and holds records stays exactly as it is until the
+        # owner binds it. `accept_binding` then brings its schema up to date in the same
+        # transaction as the binding, so a refused evaluator never changes that file.
+        self._unbound_legacy_records = self._legacy_ledger_records()
+        if not self._unbound_legacy_records:
+            self._init_ledger()
 
     @staticmethod
     def _atomic_write_bytes(path: Path, data: bytes) -> None:
-        import os
-        import uuid
+        # Hidden temp file in the same directory, fsync, then rename: a reader sees the old
+        # file or the complete new one. Readers of an IPC directory skip dot-names.
+        atomic_write_bytes(path, data)
 
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-        try:
-            tmp_path.write_bytes(data)
-            os.replace(tmp_path, path)
-        finally:
-            if tmp_path.exists():
-                tmp_path.unlink(missing_ok=True)
+    def _legacy_ledger_records(self) -> int:
+        """Trials in a ledger that predates bindings, counted without writing to the file."""
+        if not self.ledger_path.is_file():
+            return 0
+        with closing(sqlite3.connect(self.ledger_path, timeout=30)) as db:
+            tables = {
+                row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            }
+            if "trial_ledger" not in tables or "ledger_bindings" in tables:
+                return 0
+            return int(db.execute("SELECT COUNT(*) FROM trial_ledger").fetchone()[0])
+
+    def _legacy_refusal(self) -> str:
+        return (
+            f"the official trial ledger holds {self._unbound_legacy_records} records and no "
+            "binding; it predates ledger bindings. The owner can bind it to the active snapshot, "
+            "protocol, epoch and metric code with --accept-binding"
+        )
 
     def _init_ledger(self) -> None:
         with self._db() as db:
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS trial_ledger ("
-                "seq INTEGER PRIMARY KEY AUTOINCREMENT, "
-                "evaluated_at TEXT NOT NULL, "
-                "candidate_id TEXT UNIQUE NOT NULL, "
-                "ast_hash TEXT NOT NULL, "
-                "canonical_expression TEXT NOT NULL, "
-                "protocol_id TEXT NOT NULL DEFAULT '', "
-                "protocol_version TEXT NOT NULL DEFAULT '', "
-                "evaluator_code_version TEXT NOT NULL DEFAULT '', "
-                "tier TEXT NOT NULL, "
-                "reason_codes_json TEXT NOT NULL, "
-                "diagnostic_flags_json TEXT NOT NULL, "
-                "owner_evidence_sha256 TEXT NOT NULL, "
-                "released_report_json TEXT NOT NULL DEFAULT '')"
-            )
-            for col, ddl in (
-                ("protocol_id", "TEXT NOT NULL DEFAULT ''"),
-                ("protocol_version", "TEXT NOT NULL DEFAULT ''"),
-                ("evaluator_code_version", "TEXT NOT NULL DEFAULT ''"),
-                ("released_report_json", "TEXT NOT NULL DEFAULT ''"),
-            ):
-                try:
-                    db.execute(f"ALTER TABLE trial_ledger ADD COLUMN {col} {ddl}")
-                except sqlite3.OperationalError:
-                    pass
-            db.execute(
-                "CREATE TRIGGER IF NOT EXISTS trial_ledger_no_update "
-                "BEFORE UPDATE ON trial_ledger "
-                "BEGIN SELECT RAISE(ABORT, 'official trial ledger is append-only'); END"
-            )
-            db.execute(
-                "CREATE TRIGGER IF NOT EXISTS trial_ledger_no_delete "
-                "BEFORE DELETE ON trial_ledger "
-                "BEGIN SELECT RAISE(ABORT, 'official trial ledger is append-only'); END"
-            )
+            self._apply_schema(db)
+
+    @staticmethod
+    def _apply_schema(db: sqlite3.Connection) -> None:
+        """Create the ledger tables, or add what an older ledger lacks. Idempotent.
+
+        These are per-campaign SQLite files that the evaluator creates on first use. It runs
+        inside the caller's transaction, so a refusal there rolls the change back.
+        """
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS trial_ledger ("
+            "seq INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "evaluated_at TEXT NOT NULL, "
+            "candidate_id TEXT UNIQUE NOT NULL, "
+            "ast_hash TEXT NOT NULL, "
+            "canonical_expression TEXT NOT NULL, "
+            "protocol_id TEXT NOT NULL DEFAULT '', "
+            "protocol_version TEXT NOT NULL DEFAULT '', "
+            "evaluator_code_version TEXT NOT NULL DEFAULT '', "
+            "tier TEXT NOT NULL, "
+            "reason_codes_json TEXT NOT NULL, "
+            "diagnostic_flags_json TEXT NOT NULL, "
+            "owner_evidence_sha256 TEXT NOT NULL, "
+            "released_report_json TEXT NOT NULL DEFAULT '')"
+        )
+        # Columns added after the first schema. Every row of a ledger written by this
+        # version records what it was measured against; older rows keep the empty default.
+        existing = {r[1] for r in db.execute("PRAGMA table_info(trial_ledger)")}
+        for col in (
+            "protocol_id",
+            "protocol_version",
+            "evaluator_code_version",
+            "released_report_json",
+            "epoch_id",
+            "epoch_sha256",
+            "protocol_sha256",
+            "full_snapshot_id",
+            "research_snapshot_id",
+            "qfr_core_source_sha256",
+            "metric_kernel_version",
+            "manifest_sha256",
+        ):
+            if col not in existing:
+                db.execute(f"ALTER TABLE trial_ledger ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+        # What this ledger is bound to. The latest row is the binding in force.
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS ledger_bindings ("
+            "seq INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "bound_at TEXT NOT NULL, "
+            "origin TEXT NOT NULL CHECK (origin IN ('first_use', 'owner_accepted')), "
+            "note TEXT NOT NULL DEFAULT '', "
+            "binding_sha256 TEXT NOT NULL, "
+            "binding_json TEXT NOT NULL, "
+            "evaluator_code_version TEXT NOT NULL)"
+        )
+        # Outbox entries that failed the manifest contract. They are not official trials:
+        # nothing was measured, so they never enter the trial counts.
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS invalid_manifests ("
+            "seq INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "recorded_at TEXT NOT NULL, "
+            "entry_name TEXT NOT NULL, "
+            "candidate_id TEXT, "
+            f"tier TEXT NOT NULL DEFAULT '{INVALID_MANIFEST_TIER}' "
+            f"CHECK (tier = '{INVALID_MANIFEST_TIER}'), "
+            "rejection TEXT NOT NULL, "
+            "detail TEXT NOT NULL, "
+            "reason_codes_json TEXT NOT NULL, "
+            "manifest_sha256 TEXT NOT NULL, "
+            "manifest_bytes INTEGER NOT NULL, "
+            "quarantine_file TEXT NOT NULL, "
+            "protocol_id TEXT NOT NULL, "
+            "protocol_version TEXT NOT NULL, "
+            "protocol_sha256 TEXT NOT NULL, "
+            "epoch_id TEXT NOT NULL, "
+            "full_snapshot_id TEXT NOT NULL, "
+            "evaluator_code_version TEXT NOT NULL, "
+            "released_report_json TEXT NOT NULL DEFAULT '', "
+            "UNIQUE (entry_name, manifest_sha256))"
+        )
+        # Evaluations that stopped on an unexpected error before a verdict was committed.
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS evaluation_failures ("
+            "seq INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "failed_at TEXT NOT NULL, "
+            "candidate_id TEXT NOT NULL, "
+            "manifest_sha256 TEXT NOT NULL, "
+            "error_type TEXT NOT NULL, "
+            "attempt INTEGER NOT NULL, "
+            "evaluator_code_version TEXT NOT NULL)"
+        )
+        for table in (
+            "trial_ledger",
+            "ledger_bindings",
+            "invalid_manifests",
+            "evaluation_failures",
+        ):
+            for verb in ("UPDATE", "DELETE"):
+                db.execute(
+                    f"CREATE TRIGGER IF NOT EXISTS {table}_no_{verb.lower()} "
+                    f"BEFORE {verb} ON {table} "
+                    "BEGIN SELECT RAISE(ABORT, 'official trial ledger is append-only'); END"
+                )
 
     @contextmanager
-    def _db(self):
+    def _db(self, *, binding_legacy: bool = False):
+        if self._unbound_legacy_records and not binding_legacy:
+            raise LedgerBindingError(self._legacy_refusal())
         conn = sqlite3.connect(self.ledger_path, timeout=30)
         conn.row_factory = sqlite3.Row
         try:
@@ -321,6 +507,596 @@ class IndependentEvaluator:
             raise
         finally:
             conn.close()
+
+    # ------------------------------------------------------------------ lock and binding
+
+    @contextmanager
+    def exclusive(self) -> Iterator[None]:
+        """Hold this owner-private directory's lock file. Re-entrant within one evaluator.
+
+        A second evaluator on the same directory gets `EvaluatorLockError` at once instead of
+        racing the first one on the ledger, the evidence files and the feedback store. The
+        kernel releases the lock when the holding process exits, however it exits.
+        """
+        if self._lock_fd is not None:
+            yield
+            return
+        self.owner_private_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+        fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                raise EvaluatorLockError(
+                    f"another evaluator holds {self.lock_path.name} in this owner-private "
+                    "directory; stop it before starting a second one"
+                ) from exc
+            holder = {"pid": os.getpid(), "acquired_at": datetime.now(UTC).isoformat()}
+            os.ftruncate(fd, 0)
+            os.write(fd, (canonical_json(holder) + "\n").encode("utf-8"))
+            self._lock_fd = fd
+            try:
+                yield
+            finally:
+                self._lock_fd = None
+        finally:
+            os.close(fd)
+
+    def _binding(self) -> dict[str, str]:
+        """What every official trial in this ledger is measured against."""
+        return {
+            "full_snapshot_id": self.snapshot.snapshot_id,
+            "research_snapshot_id": self.research_snapshot_id or "",
+            "protocol_id": str(self.protocol["protocol_id"]),
+            "protocol_version": self.protocol_version,
+            "protocol_sha256": self.protocol_sha256,
+            "epoch_id": str(self.epoch.epoch_id),
+            "epoch_sha256": self.epoch_sha256,
+            "qfr_core_source_sha256": self.qfr_core_source_sha256,
+        }
+
+    def _insert_binding(self, db: sqlite3.Connection, origin: str, note: str) -> dict[str, Any]:
+        binding = self._binding()
+        binding_json = canonical_json(binding)
+        record = {
+            "bound_at": datetime.now(UTC).isoformat(),
+            "origin": origin,
+            "note": note,
+            "binding_sha256": sha256_hex(binding_json.encode("utf-8")),
+            "binding": binding,
+        }
+        db.execute(
+            "INSERT INTO ledger_bindings (bound_at, origin, note, binding_sha256, binding_json, "
+            "evaluator_code_version) VALUES (?,?,?,?,?,?)",
+            (
+                record["bound_at"],
+                origin,
+                note,
+                record["binding_sha256"],
+                binding_json,
+                self.evaluator_code_version,
+            ),
+        )
+        return record
+
+    @staticmethod
+    def _ledger_in_use(db: sqlite3.Connection) -> int:
+        trials = int(db.execute("SELECT COUNT(*) FROM trial_ledger").fetchone()[0])
+        invalid = int(db.execute("SELECT COUNT(*) FROM invalid_manifests").fetchone()[0])
+        return trials + invalid
+
+    def require_binding(self) -> dict[str, str]:
+        """Refuse to continue a ledger bound to something else, or a used ledger bound to nothing.
+
+        Called with the lock held, before any new outbox entry is touched, so a refused
+        evaluator changes neither the ledger nor the outbox. That includes the schema: a
+        ledger that predates bindings and holds records is refused before it is opened for
+        writing. A ledger is bound at its first use. While it holds no record, nothing was
+        measured under its binding, so a different active configuration simply replaces that
+        binding (the earlier row stays on file).
+        """
+        active = self._binding()
+        replaced: list[str] = []
+        with self._db() as db:
+            row = db.execute(
+                "SELECT binding_json FROM ledger_bindings ORDER BY seq DESC LIMIT 1"
+            ).fetchone()
+            records = self._ledger_in_use(db)
+            if row is None:
+                if records == 0:
+                    self._insert_binding(db, "first_use", "")
+                    return active
+                raise LedgerBindingError(
+                    f"the official trial ledger holds {records} records and no binding; it "
+                    "predates ledger bindings. The owner can bind it to the active snapshot, "
+                    "protocol, epoch and metric code with --accept-binding"
+                )
+            recorded = json.loads(row["binding_json"])
+            changed = sorted(key for key, value in active.items() if recorded.get(key) != value)
+            if not changed:
+                return active
+            if records == 0:
+                self._insert_binding(
+                    db, "first_use", "replaces the binding of a ledger that held no record"
+                )
+                replaced = changed
+        if replaced:
+            self._log.warning(
+                "ledger_binding_replaced_while_empty", outcome="ok", changed_fields=replaced
+            )
+            return active
+        if set(changed) <= _REBINDABLE_BINDING_FIELDS:
+            advice = "the owner can accept the changed metric code with --accept-binding"
+        else:
+            advice = "different data, protocol or epoch needs a new campaign folder"
+        raise LedgerBindingError(
+            "the official trial ledger is bound to a different "
+            + ", ".join(changed)
+            + f"; {advice}"
+        )
+
+    def accept_binding(self, note: str) -> dict[str, Any]:
+        """Owner action: append a binding for the active metric code, with the owner's reason.
+
+        Only the qfr_core source digest can change on a bound ledger. A ledger without any
+        binding can be bound when none of its rows names another protocol or full snapshot.
+        """
+        note = note.strip()
+        if len(note) < 10:
+            raise ValueError("--accept-binding needs the owner's reason (at least 10 characters)")
+        active = self._binding()
+        with self._db(binding_legacy=True) as db:
+            if self._unbound_legacy_records:
+                # One transaction with the binding: a refusal below rolls the upgrade back.
+                self._apply_schema(db)
+            row = db.execute(
+                "SELECT binding_json FROM ledger_bindings ORDER BY seq DESC LIMIT 1"
+            ).fetchone()
+            if row is not None:
+                recorded = json.loads(row["binding_json"])
+                changed = sorted(k for k, value in active.items() if recorded.get(k) != value)
+                if not changed:
+                    return {"status": "unchanged", "binding": active}
+                frozen = sorted(set(changed) - _REBINDABLE_BINDING_FIELDS)
+                if frozen:
+                    raise LedgerBindingError(
+                        "the official trial ledger is bound to a different "
+                        + ", ".join(frozen)
+                        + "; that cannot be accepted, start a new campaign folder"
+                    )
+            else:
+                for trial in db.execute(
+                    "SELECT candidate_id, protocol_id, protocol_version, released_report_json "
+                    "FROM trial_ledger ORDER BY seq"
+                ):
+                    released = (
+                        json.loads(trial["released_report_json"])
+                        if trial["released_report_json"]
+                        else {}
+                    )
+                    named_protocol = (trial["protocol_id"], trial["protocol_version"])
+                    active_protocol = (active["protocol_id"], active["protocol_version"])
+                    if (trial["protocol_id"] and named_protocol != active_protocol) or (
+                        released.get("full_snapshot_id")
+                        and released["full_snapshot_id"] != active["full_snapshot_id"]
+                    ):
+                        raise LedgerBindingError(
+                            f"trial {trial['candidate_id']} was recorded under another protocol "
+                            "or full snapshot; this ledger cannot be bound to the active ones"
+                        )
+            record = self._insert_binding(db, "owner_accepted", note)
+        self._unbound_legacy_records = 0
+        self._log.warning(
+            "ledger_binding_accepted",
+            outcome="ok",
+            binding_sha256=record["binding_sha256"],
+        )
+        return {"status": "accepted", **record}
+
+    def write_status(self, state: str) -> None:
+        """Publish daemon liveness for the launcher: process id, state and code version only."""
+        status = EvaluatorStatus(
+            schema=EVALUATOR_STATUS_SCHEMA,
+            state=state,
+            pid=os.getpid(),
+            updated_at=datetime.now(UTC).isoformat(),
+            evaluator_code_version=self.evaluator_code_version,
+        ).model_dump(mode="json", by_alias=True)
+        atomic_write_bytes(self.status_path, (canonical_json(status) + "\n").encode("utf-8"))
+
+    # ------------------------------------------------------------------ manifest boundary
+
+    def _warn_once(self, key: tuple[str, str], event: str, **fields: Any) -> None:
+        if key in self._warned:
+            return
+        self._warned.add(key)
+        self._log.error(event, **fields)
+
+    def _outbox_entries(self, seen: dict[str, Any]) -> list[str]:
+        """Outbox entry names that still need a decision, in name order.
+
+        Names that start with a dot are in-flight temp files of an atomic write. A manifest
+        whose candidate already has an official trial stays where it is.
+        """
+        try:
+            with os.scandir(self.outbox_dir) as entries:
+                names = sorted(entry.name for entry in entries)
+        except FileNotFoundError:
+            return []
+        pending: list[str] = []
+        for name in names:
+            if name.startswith("."):
+                continue
+            cid = candidate_id_from_filename(name)
+            if cid is not None and cid in seen:
+                continue
+            pending.append(name)
+        return pending
+
+    def _lineage_ok(self, research_snapshot_id: str) -> bool:
+        """Is this research snapshot the one cut from the evaluator's full snapshot?"""
+        if self.research_snapshot_id is not None:
+            return research_snapshot_id == self.research_snapshot_id
+        if self._paired_research.get(research_snapshot_id):
+            return True
+        try:
+            research = read_snapshot(self._research_zone_dir / research_snapshot_id, verify=False)
+        except (FileNotFoundError, NotADirectoryError, ValueError):
+            return False
+        paired = (
+            research.manifest.zone == "research"
+            and research.manifest.parent_snapshot_id == self.snapshot.snapshot_id
+        )
+        if paired:
+            self._paired_research[research_snapshot_id] = True
+        return paired
+
+    def _require_lineage_source(self) -> None:
+        if self.research_snapshot_id is None and not self._research_zone_dir.is_dir():
+            raise EvaluatorConfigError(
+                "cannot verify research/full snapshot lineage: no research snapshot id is "
+                "pinned and the full snapshot has no research zone beside it. Pass "
+                "--research-snapshot-id, or use --dataset with --campaign-id"
+            )
+
+    def _admit_manifest(self, cid: str, raw: bytes) -> OutboxManifest:
+        """Every check a manifest must pass before it is evaluated. Raises ManifestError."""
+        manifest = decode_manifest(raw)
+        if manifest.candidate_id != cid:
+            raise ManifestError(
+                ManifestRejection.CANDIDATE_ID_MISMATCH,
+                "the manifest names a different candidate than its file",
+            )
+        if manifest.critic_review.candidate_id != cid:
+            raise ManifestError(
+                ManifestRejection.CRITIC_REVIEW_MISMATCH,
+                "the approving review belongs to another candidate",
+            )
+        if (manifest.protocol_id, manifest.protocol_version) != (
+            self.protocol["protocol_id"],
+            self.protocol_version,
+        ):
+            raise ManifestError(
+                ManifestRejection.PROTOCOL_MISMATCH,
+                "the manifest protocol differs from the evaluator protocol",
+            )
+        if manifest.horizon_days not in self.metric_settings.horizons:
+            raise ManifestError(
+                ManifestRejection.HORIZON_NOT_IN_PROTOCOL,
+                f"horizon {manifest.horizon_days} is not a protocol horizon",
+            )
+        try:
+            compiled = compile_expression(manifest.canonical_expression, self.limits)
+            validate_factor_fields(compiled.analysis.fields, self.protocol)
+        except DslError as exc:
+            raise ManifestError(
+                ManifestRejection.EXPRESSION_INVALID, exc.code.value, reason_code=exc.code
+            ) from exc
+        except RecursionError as exc:
+            raise ManifestError(
+                ManifestRejection.EXPRESSION_INVALID,
+                "expression nesting exceeds the parser depth",
+                reason_code=ReasonCode.COMPLEXITY_LIMIT,
+            ) from exc
+        if compiled.analysis.canonical != manifest.canonical_expression:
+            raise ManifestError(
+                ManifestRejection.EXPRESSION_NOT_CANONICAL,
+                "the expression text is not in canonical form",
+            )
+        if compiled.analysis.canonical_hash != manifest.ast_hash:
+            raise ManifestError(
+                ManifestRejection.AST_HASH_MISMATCH,
+                "the recomputed AST hash differs from the manifest",
+            )
+        if not self._lineage_ok(manifest.research_snapshot_id):
+            raise ManifestError(
+                ManifestRejection.SNAPSHOT_LINEAGE_MISMATCH,
+                "the research snapshot is not paired with the evaluator's full snapshot",
+            )
+        return manifest
+
+    def _terminal_invalid_ids(self) -> set[str]:
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT DISTINCT candidate_id FROM invalid_manifests "
+                "WHERE candidate_id IS NOT NULL AND released_report_json != ''"
+            ).fetchall()
+        return {str(row["candidate_id"]) for row in rows}
+
+    def _screen_entry(self, name: str, terminal: set[str]) -> tuple[OutboxManifest, str] | None:
+        """Validate one outbox entry. Returns the manifest and its SHA-256, or None.
+
+        None means the entry was quarantined or has vanished. Unexpected errors propagate.
+        """
+        raw: bytes | None = None
+        try:
+            cid = candidate_id_from_filename(name)
+            try:
+                raw = read_regular_file(self.outbox_dir, name, self.settings.max_manifest_bytes)
+            except ManifestError:
+                if cid is not None:
+                    raise  # A well-named entry that is not a readable plain file.
+            if cid is None:
+                raise ManifestError(
+                    ManifestRejection.FILENAME_INVALID, "entry name is not cand_NNNN.json"
+                )
+            if cid in terminal:
+                raise ManifestError(
+                    ManifestRejection.CANDIDATE_ALREADY_TERMINAL,
+                    "this candidate id already received an invalid_manifest verdict",
+                )
+            assert raw is not None
+            manifest = self._admit_manifest(cid, raw)
+        except FileNotFoundError:
+            return None
+        except ManifestError as exc:
+            self._reject_entry(name, exc, raw)
+            return None
+        return manifest, sha256_hex(raw)
+
+    @staticmethod
+    def _quarantine_basename(name: str, digest: str) -> str:
+        safe = re.sub(r"[^A-Za-z0-9._-]", "_", name)[:80].lstrip(".") or "entry"
+        if digest:
+            return f"{digest[:12]}-{safe}"
+        # No content was read (a link, a directory, an oversized or unreadable file).
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        return f"noread-{stamp}-{safe}"
+
+    def _move_to_quarantine(self, name: str, basename: str, raw: bytes | None) -> str:
+        """Take the entry out of the outbox. Returns where it went (a label, not a path)."""
+        source = self.outbox_dir / name
+        target = self.quarantine_dir / basename
+        self.quarantine_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+        try:
+            if raw is not None:
+                # Keep exactly the bytes that were judged, then remove the outbox entry.
+                atomic_write_bytes(target, raw, mode=0o600)
+                os.unlink(source)
+            else:
+                os.replace(source, target)
+            return "quarantine"
+        except FileNotFoundError:
+            return "quarantine" if raw is not None else "vanished"
+        except OSError:
+            pass  # Not silent: the fallback below runs, and the caller logs where it ended.
+        try:
+            # Different filesystem or an entry that cannot be unlinked as a file: hide it in
+            # place. Outbox readers skip dot-names.
+            os.replace(source, self.outbox_dir / f".quarantined-{basename}")
+            return "outbox_hidden"
+        except FileNotFoundError:
+            return "vanished"
+        except OSError:
+            return "left_in_outbox"
+
+    def _reject_entry(
+        self, name: str, error: ManifestError, raw: bytes | None
+    ) -> dict[str, Any] | None:
+        """Record, answer and quarantine an entry that failed the manifest contract.
+
+        Order: the ledger record first, then the enum-only report, then the move, so a crash
+        at any point is finished by the next poll. Research sees a tier and one reason code.
+        The precise rejection stays in the owner-private ledger.
+        """
+        cid = candidate_id_from_filename(name)
+        digest = sha256_hex(raw) if raw is not None else ""
+        basename = self._quarantine_basename(name, digest)
+        now = datetime.now(UTC).isoformat()
+        released: dict[str, Any] | None = None
+        with self._db() as db:
+            answered = cid is not None and (
+                db.execute(
+                    "SELECT 1 FROM invalid_manifests WHERE candidate_id=? "
+                    "AND released_report_json != '' LIMIT 1",
+                    (cid,),
+                ).fetchone()
+                is not None
+            )
+            if cid is not None and not answered:
+                released = ReleasedReport(
+                    schema=RELEASED_REPORT_SCHEMA,
+                    visibility=RELEASED_VISIBILITY,
+                    candidate_id=cid,
+                    ast_hash=None,
+                    protocol_id=str(self.protocol["protocol_id"]),
+                    protocol_version=self.protocol_version,
+                    evaluator_code_version=self.evaluator_code_version,
+                    full_snapshot_id=self.snapshot.snapshot_id,
+                    evaluated_at=now,
+                    tier=INVALID_MANIFEST_TIER,
+                    reason_codes=[error.reason_code.value],
+                    diagnostic_flags=[],
+                ).model_dump(mode="json", by_alias=True)
+            inserted = db.execute(
+                "INSERT OR IGNORE INTO invalid_manifests (recorded_at, entry_name, candidate_id, "
+                "rejection, detail, reason_codes_json, manifest_sha256, manifest_bytes, "
+                "quarantine_file, protocol_id, protocol_version, protocol_sha256, epoch_id, "
+                "full_snapshot_id, evaluator_code_version, released_report_json) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    now,
+                    name,
+                    cid,
+                    error.rejection.value,
+                    error.detail[:500],
+                    json.dumps([error.reason_code.value]),
+                    digest,
+                    len(raw) if raw is not None else 0,
+                    basename,
+                    str(self.protocol["protocol_id"]),
+                    self.protocol_version,
+                    self.protocol_sha256,
+                    str(self.epoch.epoch_id),
+                    self.snapshot.snapshot_id,
+                    self.evaluator_code_version,
+                    canonical_json(released) if released is not None else "",
+                ),
+            ).rowcount
+            if not inserted:
+                released = None  # The same entry was recorded before; only the move is left.
+        if released is not None:
+            self._atomic_write_bytes(
+                self.feedback_dir / f"{cid}.json",
+                (canonical_json(released) + "\n").encode("utf-8"),
+            )
+        location = self._move_to_quarantine(name, basename, raw)
+        fields = {
+            "candidate_id": cid,
+            "entry_name": name[:120],
+            "rejection": error.rejection.value,
+            "manifest_sha256": digest,
+            "quarantine": location,
+            "quarantine_file": basename,
+        }
+        if location == "left_in_outbox":
+            self._warn_once(
+                (name, digest), "manifest_quarantine_failed", outcome="failed", **fields
+            )
+        elif location != "vanished" or inserted:
+            self._log.warning("manifest_quarantined", outcome="skipped", **fields)
+        return released
+
+    def _rerelease_invalid(self, seen: dict[str, Any]) -> list[dict[str, Any]]:
+        """Restore the report of a recorded invalid manifest whose feedback file is missing."""
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT candidate_id, released_report_json FROM invalid_manifests "
+                "WHERE candidate_id IS NOT NULL AND released_report_json != '' ORDER BY seq"
+            ).fetchall()
+        restored: list[dict[str, Any]] = []
+        for row in rows:
+            cid = str(row["candidate_id"])
+            if cid in seen:
+                continue
+            payload = (row["released_report_json"] + "\n").encode("utf-8")
+            feedback_file = self.feedback_dir / f"{cid}.json"
+            if not feedback_file.is_file() or feedback_file.read_bytes() != payload:
+                self._atomic_write_bytes(feedback_file, payload)
+                restored.append(json.loads(row["released_report_json"]))
+        return restored
+
+    def _record_evaluation_failure(self, cid: str, digest: str, error: BaseException) -> int:
+        attempt = self._evaluation_attempts.get(cid, 0) + 1
+        self._evaluation_attempts[cid] = attempt
+        self._log.error(
+            "evaluation_failed",
+            candidate_id=cid,
+            outcome="failed",
+            error_type=type(error).__name__,
+            attempt=attempt,
+            manifest_sha256=digest,
+            exc_info=True,
+        )
+        try:
+            with self._db() as db:
+                db.execute(
+                    "INSERT INTO evaluation_failures (failed_at, candidate_id, manifest_sha256, "
+                    "error_type, attempt, evaluator_code_version) VALUES (?,?,?,?,?,?)",
+                    (
+                        datetime.now(UTC).isoformat(),
+                        cid,
+                        digest,
+                        type(error).__name__,
+                        attempt,
+                        self.evaluator_code_version,
+                    ),
+                )
+        except sqlite3.Error:
+            self._log.error(
+                "evaluation_failure_not_recorded", candidate_id=cid, outcome="failed", exc_info=True
+            )
+        return attempt
+
+    def _process_outbox(
+        self, seen_rows: dict[str, Any], processed: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Validate every new outbox entry, then evaluate the ones that passed.
+
+        All rejections happen before the first evaluation, so an invalid entry is never still
+        in the outbox while a valid candidate's trial history is being counted.
+        """
+        names = self._outbox_entries(seen_rows)
+        if not names:
+            return processed
+        self.require_binding()
+        self._require_lineage_source()
+        terminal = self._terminal_invalid_ids()
+        first_error: BaseException | None = None
+        admitted: list[tuple[OutboxManifest, str]] = []
+        for name in names:
+            key = f"entry:{name}"
+            try:
+                screened = self._screen_entry(name, terminal)
+            except Exception as exc:
+                # Not a contract failure: the evaluator itself could not finish the check.
+                attempt = self._record_evaluation_failure(key[:200], "", exc)
+                if attempt >= self.settings.max_evaluation_attempts:
+                    self._reject_entry(
+                        name,
+                        ManifestError(ManifestRejection.VALIDATION_ERROR, type(exc).__name__),
+                        None,
+                    )
+                elif first_error is None:
+                    first_error = exc
+                continue
+            if screened is not None:
+                admitted.append(screened)
+        for manifest, digest in admitted:
+            cid = manifest.candidate_id
+            if self._evaluation_attempts.get(cid, 0) >= self.settings.max_evaluation_attempts:
+                # Left in the outbox for the next evaluator start; other candidates continue.
+                self._warn_once(
+                    (cid, "deferred"),
+                    "evaluation_deferred_to_restart",
+                    candidate_id=cid,
+                    outcome="deferred",
+                    attempts=self._evaluation_attempts[cid],
+                )
+                continue
+            try:
+                released = self._evaluate_one(
+                    manifest.model_dump(mode="json", by_alias=True),
+                    trial_number=len(seen_rows) + 1,
+                    manifest_sha256=digest,
+                )
+            except Exception as exc:
+                self._record_evaluation_failure(cid, digest, exc)
+                if first_error is None:
+                    first_error = exc
+                continue
+            seen_rows[cid] = canonical_json(released)
+            processed.append(released)
+            self._log.info(
+                "candidate_evaluated",
+                candidate_id=cid,
+                outcome="ok",
+                released_tier=released["tier"],
+                manifest_sha256=digest,
+            )
+        if first_error is not None:
+            raise first_error
+        return processed
 
     def _library_expressions(self) -> dict[str, str]:
         """Only owner-promoted factors can influence future research-visible W1 flags."""
@@ -578,7 +1354,16 @@ class IndependentEvaluator:
             return output
 
     def poll_once(self) -> list[dict[str, Any]]:
-        """Pull published versions and release sequential development and confirmation verdicts."""
+        """Pull published versions and release sequential development and confirmation verdicts.
+
+        Holds the owner-private lock for the whole pass. Raises `EvaluatorRefusal` when another
+        evaluator holds the lock or the ledger is bound to something else. An unexpected error
+        while one candidate is evaluated is recorded and re-raised after the others are done.
+        """
+        with self.exclusive():
+            return self._poll_locked()
+
+    def _poll_locked(self) -> list[dict[str, Any]]:
         processed: list[dict[str, Any]] = []
         with self._db() as db:
             seen_rows = {
@@ -610,18 +1395,16 @@ class IndependentEvaluator:
                     self._atomic_write_bytes(feedback_file, payload)
                     processed.append(report)
 
-        for manifest_file in sorted(self.outbox_dir.glob("cand_*.json")):
-            manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
-            cid = manifest["candidate_id"]
-            if cid in seen_rows:
-                continue
-            released = self._evaluate_one(manifest, trial_number=len(seen_rows) + 1)
-            seen_rows[cid] = canonical_json(released)
-            processed.append(released)
-        return processed
+        processed.extend(self._rerelease_invalid(seen_rows))
+        return self._process_outbox(seen_rows, processed)
 
-    def _evaluate_one(self, manifest: dict[str, Any], trial_number: int) -> dict[str, Any]:
+    def _evaluate_one(
+        self, manifest: dict[str, Any], trial_number: int, manifest_sha256: str = ""
+    ) -> dict[str, Any]:
         cid = manifest["candidate_id"]
+        if not is_candidate_id(cid):
+            # The id names the evidence and feedback files, so it must be a plain basename.
+            raise ManifestError(ManifestRejection.FILENAME_INVALID, "candidate id is not cand_NNNN")
         expr = manifest["canonical_expression"]
         sign = int(manifest["expected_sign"])
         horizon = int(manifest["horizon_days"])
@@ -736,6 +1519,8 @@ class IndependentEvaluator:
             "reason_codes": reasons,
             "diagnostic_flags": flags,
         }
+        # The enum-only contract is checked before anything is committed or released.
+        ReleasedReport.model_validate(released)
         released_json = canonical_json(released)
 
         # 3. Record in append-only Official Trial Ledger (including failures & released payload!)
@@ -744,7 +1529,10 @@ class IndependentEvaluator:
                 "INSERT INTO trial_ledger (evaluated_at, candidate_id, ast_hash, "
                 "canonical_expression, protocol_id, protocol_version, evaluator_code_version, "
                 "tier, reason_codes_json, diagnostic_flags_json, "
-                "owner_evidence_sha256, released_report_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                "owner_evidence_sha256, released_report_json, epoch_id, epoch_sha256, "
+                "protocol_sha256, full_snapshot_id, research_snapshot_id, "
+                "qfr_core_source_sha256, metric_kernel_version, manifest_sha256) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     now,
                     cid,
@@ -758,6 +1546,14 @@ class IndependentEvaluator:
                     json.dumps(flags),
                     owner_sha,
                     released_json,
+                    str(self.epoch.epoch_id),
+                    self.epoch_sha256,
+                    self.protocol_sha256,
+                    self.snapshot.snapshot_id,
+                    str(manifest.get("research_snapshot_id") or ""),
+                    self.qfr_core_source_sha256,
+                    self.metric_kernel_version,
+                    manifest_sha256,
                 ),
             )
 
@@ -818,9 +1614,14 @@ def build_campaign_evaluator(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Standalone pull-only W1/W2/W3 evaluator CLI (--once or --daemon)."""
+    """Standalone pull-only W1/W2 evaluator CLI (--once or --daemon) and the owner actions.
+
+    Exit codes: 0 done, 1 an evaluation or the daemon loop failed, 2 the ledger binding or the
+    configuration refuses this run, 3 another evaluator holds the owner-private directory.
+    """
     import argparse
     import signal
+    import sys
     import threading
 
     from qfr_eval.ingest.config import load_epoch
@@ -840,6 +1641,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--feedback-dir", type=Path, default=None)
     parser.add_argument("--owner-private-dir", type=Path, default=None)
     parser.add_argument(
+        "--research-snapshot-id",
+        default=None,
+        help="With explicit paths: the research snapshot every manifest must be bound to.",
+    )
+    parser.add_argument(
         "--promoted-library",
         type=Path,
         help="Owner JSON with protocol_id, protocol_version and factors mapping IDs to DSL.",
@@ -856,13 +1662,27 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="Evaluate one previously confirmed version with a bound owner-private record.",
     )
+    mode_group.add_argument(
+        "--accept-binding",
+        metavar="OWNER_NOTE",
+        default=None,
+        help=(
+            "Owner action: bind this ledger to the active metric code (or bind a ledger that "
+            "predates bindings), recording the reason given here."
+        ),
+    )
     mode_group.add_argument("--once", action="store_true", help="Run one poll pass and exit.")
     mode_group.add_argument(
         "--daemon",
         action="store_true",
         help="Poll Outbox periodically until SIGINT/SIGTERM.",
     )
-    parser.add_argument("--poll-interval-seconds", type=float, default=0.5)
+    parser.add_argument(
+        "--poll-interval-seconds",
+        type=float,
+        default=None,
+        help="Daemon poll interval. Default: evaluator.poll_interval_seconds in systems.yaml.",
+    )
     args = parser.parse_args(argv)
 
     if args.dataset and args.campaign_id:
@@ -904,34 +1724,113 @@ def main(argv: list[str] | None = None) -> int:
             outbox_dir=args.outbox_dir.resolve(),
             feedback_dir=args.feedback_dir.resolve(),
             owner_private_dir=args.owner_private_dir.resolve(),
+            research_snapshot_id=args.research_snapshot_id,
             promoted_library=args.promoted_library,
             w0_trial_ledger=args.w0_trial_ledger,
             campaigns_root=args.campaigns_root,
         )
 
-    if args.owner_unlock is not None:
-        evaluator.evaluate_owner_holdout(args.owner_unlock)
-        return 0
+    log = get_event_log("qfh-evo-evaluator", "eval")
 
-    if not args.daemon:
-        reports = evaluator.poll_once()
-        print(json.dumps({"evaluated_count": len(reports), "reports": reports}, indent=2))
-        return 0
+    def refused(exc: EvaluatorRefusal) -> int:
+        log.error("evaluator_refused", outcome="failed", error_type=type(exc).__name__)
+        print(
+            json.dumps({"status": "refused", "reason": type(exc).__name__, "error": str(exc)}),
+            file=sys.stderr,
+        )
+        return exc.exit_code
 
-    stop_event = threading.Event()
+    try:
+        if args.owner_unlock is not None:
+            with evaluator.exclusive():
+                evaluator.evaluate_owner_holdout(args.owner_unlock)
+            return 0
 
-    def _stop_handler(_signum: int, _frame: Any) -> None:
-        stop_event.set()
+        if args.accept_binding is not None:
+            with evaluator.exclusive():
+                record = evaluator.accept_binding(args.accept_binding)
+            print(json.dumps(record, indent=2, sort_keys=True))
+            return 0
 
-    signal.signal(signal.SIGINT, _stop_handler)
-    signal.signal(signal.SIGTERM, _stop_handler)
+        if not args.daemon:
+            try:
+                reports = evaluator.poll_once()
+            except EvaluatorRefusal:
+                raise
+            except Exception as exc:
+                # Recorded per candidate in the ledger's evaluation_failures table.
+                log.error("evaluator_poll_failed", outcome="failed", exc_info=True)
+                print(
+                    json.dumps({"status": "failed", "error_type": type(exc).__name__}),
+                    file=sys.stderr,
+                )
+                return 1
+            print(json.dumps({"evaluated_count": len(reports), "reports": reports}, indent=2))
+            return 0
 
-    poll_interval = max(0.02, float(args.poll_interval_seconds))
-    while not stop_event.is_set():
-        evaluator.poll_once()
-        stop_event.wait(poll_interval)
-    evaluator.poll_once()
-    return 0
+        stop_event = threading.Event()
+
+        def _stop_handler(_signum: int, _frame: Any) -> None:
+            stop_event.set()
+
+        signal.signal(signal.SIGINT, _stop_handler)
+        signal.signal(signal.SIGTERM, _stop_handler)
+
+        settings = evaluator.settings
+        poll_interval = max(
+            settings.min_poll_interval_seconds,
+            float(
+                settings.poll_interval_seconds
+                if args.poll_interval_seconds is None
+                else args.poll_interval_seconds
+            ),
+        )
+        exit_code = 0
+        # The lock is held for the daemon's whole life, and a ledger bound to something else
+        # stops the daemon before it reports ready.
+        with evaluator.exclusive():
+            evaluator.require_binding()
+            evaluator.write_status("ready")
+            log.info("evaluator_ready", outcome="ok")
+            failures = 0
+            try:
+                while not stop_event.is_set():
+                    try:
+                        evaluator.poll_once()
+                        failures = 0
+                    except EvaluatorRefusal:
+                        raise  # Retrying cannot repair a binding or configuration refusal.
+                    except Exception:
+                        failures += 1
+                        log.error(
+                            "evaluator_poll_failed",
+                            outcome="failed",
+                            consecutive_failures=failures,
+                            exc_info=True,
+                        )
+                        if failures >= settings.max_consecutive_poll_failures:
+                            exit_code = 1
+                            break
+                        stop_event.wait(settings.poll_failure_backoff_seconds)
+                        continue
+                    stop_event.wait(poll_interval)
+                if exit_code == 0:
+                    try:
+                        evaluator.poll_once()
+                    except EvaluatorRefusal:
+                        raise
+                    except Exception:
+                        log.error("evaluator_final_poll_failed", outcome="failed", exc_info=True)
+                        exit_code = 1
+            finally:
+                try:
+                    evaluator.write_status("stopped")
+                except OSError:
+                    log.error("evaluator_status_not_written", outcome="failed", exc_info=True)
+                log.info("evaluator_stopped", outcome="ok" if exit_code == 0 else "failed")
+        return exit_code
+    except EvaluatorRefusal as exc:
+        return refused(exc)
 
 
 if __name__ == "__main__":

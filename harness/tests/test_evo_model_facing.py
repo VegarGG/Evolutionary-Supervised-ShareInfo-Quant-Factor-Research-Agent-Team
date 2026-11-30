@@ -1,5 +1,6 @@
 """Model-visible prompts, admission and oriented behavioral niches on offline fixtures."""
 
+import hashlib
 import json
 
 import numpy as np
@@ -7,7 +8,7 @@ import pytest
 from qfr_core.dsl import compile_expression
 from test_qfh_evo import _make_fixture_world
 
-from qfh_evo.archive import CandidateSubmission, ShareInfoArchive
+from qfh_evo.archive import CandidateSubmission, CriticDecision, ShareInfoArchive
 from qfh_evo.bounded_workbench import BoundedWorkbench
 from qfh_evo.daemon import ResearchDaemonState, _precritic_screen
 from qfh_evo.datasets import DATASET_SPECS
@@ -119,7 +120,7 @@ def _archive_candidate(archive, family, ranks, sign, fitness, expression):
         worker_id="worker",
         submission=sub,
         w0_result={
-            "ast_hash": expression,
+            "ast_hash": hashlib.sha256(expression.encode()).hexdigest(),
             "canonical_expression": expression,
             "explanation": expression,
             "complexity": {},
@@ -153,8 +154,37 @@ def test_frontier_competes_across_labels_and_preserves_oriented_niches(state):
 )
 def test_model_tools_seal_confirmation_including_legacy_reports(state, version, flags):
     cid = _archive_candidate(state.archive, "momentum_trend", [1, 2, 3, 4, 5, 6], 1, 0.5, "A")
+    # The archive ingests feedback only for a published candidate, and only when the report
+    # is bound to that publication's AST hash and protocol version.
+    state.archive.record_critic_review(
+        CriticDecision(
+            candidate_id=cid,
+            verdict="approve",
+            economic_plausibility="acceptable",
+            parsimony_assessment="parsimonious",
+            critique_summary="Fixture approval for the release projection.",
+        ),
+        reviewer_session_id="reviewer",
+        reviewer_actor="critic-1",
+        reviewer_role="critic",
+    )
+    state.archive.publish_approved(
+        [cid],
+        snapshot_id=state.workbench.wb.snapshot.snapshot_id,
+        protocol_id=state.protocol_id,
+        protocol_version="1",
+        publisher_session_id="root",
+        publisher_actor="orchestrator",
+    )
     report = {
+        "schema": "qfh_evo.released_report.v1",
+        "visibility": "research_released_enums_only",
         "candidate_id": cid,
+        "ast_hash": state.archive.get_candidate(cid)["ast_hash"],
+        "protocol_id": state.protocol_id,
+        "protocol_version": "1",
+        "full_snapshot_id": "0" * 64,
+        "evaluated_at": "2026-11-30T00:00:00+00:00",
         "tier": "w2_pass",
         "reason_codes": [],
         "diagnostic_flags": ["HIGH_TURNOVER"],

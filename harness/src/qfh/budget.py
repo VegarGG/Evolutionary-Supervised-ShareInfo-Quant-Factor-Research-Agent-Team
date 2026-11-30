@@ -8,10 +8,10 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class BudgetRefused(RuntimeError):
@@ -61,6 +61,34 @@ class ProviderAdmission(BaseModel):
     authority: str = Field(min_length=20)
 
 
+class StageAAuthority(BaseModel):
+    """Owner authority for Stage A dispatch, appended to the ledger's config table.
+
+    The newest record is the complete current statement: the providers Stage A may use,
+    the Stage A sublimit, and the exact call ids whose unknown charge or reservation
+    overrun the owner has seen and accepts as retained exposure. A provider-admission
+    record written later (a pause or a switch) can only tighten it: a provider must then
+    be allowed by both records, until the owner appends a new authority record.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    kind: Literal["stage_a_authority"] = "stage_a_authority"
+    providers: list[Literal["deepseek", "glm_coding"]] = Field(max_length=2)
+    sublimit_micro_cny: int = Field(gt=0)
+    acknowledged_call_ids: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(
+        default_factory=list, max_length=256
+    )
+    authority: str = Field(min_length=20)
+
+    @model_validator(mode="after")
+    def _distinct(self) -> StageAAuthority:
+        if len(set(self.providers)) != len(self.providers):
+            raise ValueError("providers must be distinct")
+        if len(set(self.acknowledged_call_ids)) != len(self.acknowledged_call_ids):
+            raise ValueError("acknowledged_call_ids must be distinct")
+        return self
+
+
 def admission_open(now: datetime) -> bool:
     """Owner-authorized windows, deliberately narrower than weekend tariff hours."""
     if now.tzinfo is None:
@@ -107,11 +135,28 @@ class Ledger:
             db.execute("INSERT OR IGNORE INTO config VALUES (1, ?)", (body,))
 
     @staticmethod
+    def _latest_control(db, kind: str):
+        """Newest append-only control record of one kind (config rows with id > 1).
+
+        Rows written before the `kind` field existed are provider admissions.
+        """
+        for ident, raw in db.execute("SELECT id,body FROM config WHERE id>1 ORDER BY id DESC"):
+            body = json.loads(raw)
+            if body.get("kind", "provider_admission") == kind:
+                return {"revision": ident, **body}
+        return None
+
+    @staticmethod
+    def _next_revision(db) -> int:
+        return int(db.execute("SELECT COALESCE(MAX(id),1) FROM config").fetchone()[0]) + 1
+
+    @staticmethod
     def provider_admission(db):
-        row = db.execute(
-            "SELECT id,body FROM config WHERE id>1 ORDER BY id DESC LIMIT 1"
-        ).fetchone()
-        return {"revision": row[0], **json.loads(row[1])} if row else None
+        return Ledger._latest_control(db, "provider_admission")
+
+    @staticmethod
+    def stage_a_authority(db):
+        return Ledger._latest_control(db, "stage_a_authority")
 
     def set_provider_admission(self, control: ProviderAdmission, *, expected_revision=None):
         """Operator-only cancellation/switch, atomic with dispatch; no ledger reset."""
@@ -121,8 +166,41 @@ class Ledger:
                 return prior
             if (prior["revision"] if prior else None) != expected_revision:
                 raise ValueError("campaign provider admission changed")
-            revision = (prior["revision"] if prior else 1) + 1
+            revision = self._next_revision(db)
             body = {**control.model_dump(), "at": datetime.now(UTC).isoformat()}
+            db.execute("INSERT INTO config VALUES (?,?)", (revision, json.dumps(body)))
+            return {"revision": revision, **body}
+
+    def record_stage_a_authority(self, control: StageAAuthority, *, expected_revision=None):
+        """Append the owner's Stage A authority; nothing is updated, deleted or reset.
+
+        `expected_revision` is the revision of the Stage A authority the operator read
+        (None when there is none), so a concurrent change is refused. Every acknowledged
+        call id must be an existing Stage A call. The record stores the provider-admission
+        revision in force when it was written.
+        """
+        with self.transaction() as db:
+            prior = self.stage_a_authority(db)
+            if prior and all(prior[k] == v for k, v in control.model_dump().items()):
+                return prior
+            if (prior["revision"] if prior else None) != expected_revision:
+                raise ValueError("Stage A authority changed")
+            if control.sublimit_micro_cny > self.policy.total_micro_cny:
+                raise ValueError(
+                    "Stage A sublimit must stay within the original cumulative ceiling"
+                )
+            for call_id in control.acknowledged_call_ids:
+                if not db.execute(
+                    "SELECT 1 FROM calls WHERE id=? AND step LIKE 'evo:%'", (call_id,)
+                ).fetchone():
+                    raise ValueError(f"acknowledged call id is not a Stage A call: {call_id}")
+            admission = self.provider_admission(db)
+            revision = self._next_revision(db)
+            body = {
+                **control.model_dump(),
+                "at": datetime.now(UTC).isoformat(),
+                "admission_revision": admission["revision"] if admission else None,
+            }
             db.execute("INSERT INTO config VALUES (?,?)", (revision, json.dumps(body)))
             return {"revision": revision, **body}
 
@@ -328,6 +406,7 @@ class Ledger:
             baseline = dict(baseline_row) if baseline_row else None
             effective = self._effective_total(db)
             provider_control = self.provider_admission(db)
+            stage_a_control = self.stage_a_authority(db)
         settled = sum(c["charged"] or 0 for c in calls)
         reserved = sum(c["reserved"] for c in calls if c["charged"] is None)
         return {
@@ -339,6 +418,7 @@ class Ledger:
             "remaining_unreserved_micro_cny": self.policy.total_micro_cny - effective,
             "invoice_verified": False,
             "provider_admission": provider_control,
+            "stage_a_authority": stage_a_control,
             "billing_baseline": {k: v for k, v in baseline.items() if k != "covered_calls"}
             if baseline
             else None,

@@ -15,9 +15,12 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import sqlite3
-from contextlib import contextmanager
+import time
+import uuid
+from contextlib import closing, contextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -35,12 +38,14 @@ from qfr_core.metrics.fingerprint import Fingerprint, behavioral_similarity
 from qfr_core.operators import evaluate
 from qfr_core.workbench import Workbench
 
+from qfh_evo.eventlog import EventLog, get_event_log
 from qfh_evo.protocol_card import (
     CONFIG_ROOT,
     allowed_factor_fields,
     load_screening_config,
     validate_factor_fields,
 )
+from qfh_evo.systems import load_systems_config
 
 _BARE_FIELD_RE = re.compile(
     r"(?<![\$A-Za-z0-9_])(close_raw|open|high|low|close|vwap|volume|amount|ret|adv20)\b(?!\s*\()"
@@ -235,6 +240,20 @@ def _fold_rankics(
     return means
 
 
+def _pid_alive(pid: object) -> bool:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
 class BoundedWorkbench:
     """Warm, quota-guarded W0 research engine over a verified research snapshot."""
 
@@ -247,7 +266,37 @@ class BoundedWorkbench:
         max_evals_per_worker: int | None = None,
         max_evals_per_generation: int | None = None,
         max_evals_per_campaign: int | None = None,
+        max_validates_per_worker: int | None = None,
+        max_validates_per_generation: int | None = None,
+        stale_pending_seconds: float | None = None,
+        pending_wait_seconds: float | None = None,
+        log: EventLog | None = None,
     ) -> None:
+        limits = load_systems_config().campaign
+        self._log = log or get_event_log("qfh-evo-workbench", "research")
+        self._instance_token = uuid.uuid4().hex
+        self._compare_warned: set[tuple[str, str]] = set()
+        self.max_validates_per_worker = (
+            limits.max_validate_calls_per_worker
+            if max_validates_per_worker is None
+            else int(max_validates_per_worker)
+        )
+        self.max_validates_per_generation = (
+            limits.max_validate_calls_per_generation
+            if max_validates_per_generation is None
+            else int(max_validates_per_generation)
+        )
+        self.stale_pending_seconds = (
+            limits.stale_pending_w0_seconds
+            if stale_pending_seconds is None
+            else float(stale_pending_seconds)
+        )
+        self.pending_wait_seconds = (
+            limits.pending_w0_wait_seconds
+            if pending_wait_seconds is None
+            else float(pending_wait_seconds)
+        )
+        self.pending_poll_seconds = limits.pending_w0_poll_seconds
         self.wb = Workbench(research_snapshot_path, public_card)
         self.protocol = public_card["protocol"]
         self.screening = load_screening_config()
@@ -276,6 +325,8 @@ class BoundedWorkbench:
         )
         self.ledger_db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
+        # Claims left pending by a process that died are closed before any new claim is taken.
+        self.sweep_stale_pending()
 
         first, last = self.wb.market.window(self.wb.window.start, self.wb.window.end)
         self._w0_dates: list[date] = self.wb.market.dates[first : last + 1]
@@ -306,17 +357,37 @@ class BoundedWorkbench:
                 "state TEXT NOT NULL DEFAULT 'completed', "
                 "result_json TEXT NOT NULL)"
             )
-            try:
+            # Ledgers written before these columns existed gain them here. The column list is
+            # read first, so no database error has to be swallowed to make this repeatable.
+            columns = {row[1] for row in db.execute("PRAGMA table_info(w0_trial_ledger)")}
+            if "state" not in columns:
                 db.execute(
                     "ALTER TABLE w0_trial_ledger ADD COLUMN state TEXT NOT NULL DEFAULT 'completed'"
                 )
-            except sqlite3.OperationalError:
-                pass
             db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_w0_worker ON w0_trial_ledger(worker_id, cache_key)"
             )
             db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_w0_gen ON w0_trial_ledger(generation, ast_hash)"
+            )
+            # A pending claim holds its (worker, generation, cache key) identity in claim_key.
+            # The unique index makes a second identical pending claim impossible. The column is
+            # NULL on every finished row and on rows written before it existed.
+            if "claim_key" not in columns:
+                db.execute("ALTER TABLE w0_trial_ledger ADD COLUMN claim_key TEXT")
+            db.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_w0_claim_key ON w0_trial_ledger(claim_key)"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS validate_calls ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "at TEXT NOT NULL, "
+                "generation INTEGER NOT NULL, "
+                "worker_id TEXT NOT NULL)"
+            )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_validate_calls "
+                "ON validate_calls(generation, worker_id)"
             )
 
     @contextmanager
@@ -331,6 +402,154 @@ class BoundedWorkbench:
             raise
         finally:
             conn.close()
+
+    def _pending_is_stale(self, at: str, result_json: str, now: datetime) -> bool | None:
+        """True when a pending claim may be closed, False while it is live.
+
+        None marks a reservation written before claims recorded their snapshot. Those rows are
+        left exactly as they are: the evaluator counts an empty pending row as one W0 look.
+        """
+        try:
+            doc = json.loads(result_json) if result_json else None
+        except ValueError:
+            doc = None
+        if not isinstance(doc, dict) or not doc.get("snapshot_id"):
+            return None
+        try:
+            age = (now - datetime.fromisoformat(at)).total_seconds()
+        except (TypeError, ValueError):
+            return True
+        if age >= self.stale_pending_seconds:
+            return True
+        claim = doc.get("_claim")
+        if not isinstance(claim, dict):
+            return False
+        if claim.get("owner") == self._instance_token:
+            return False
+        return not _pid_alive(claim.get("pid"))
+
+    @staticmethod
+    def _abandon_claim(db: sqlite3.Connection, trial_id: int, result_json: str, at: str) -> None:
+        try:
+            doc = json.loads(result_json)
+        except ValueError:
+            doc = None
+        if not isinstance(doc, dict):
+            doc = {}
+        doc["_abandoned"] = {"at": at, "reason": "stale_pending_claim"}
+        db.execute(
+            "UPDATE w0_trial_ledger SET state='abandoned', claim_key=NULL, result_json=? "
+            "WHERE id=? AND state='pending'",
+            (json.dumps(doc, sort_keys=True), trial_id),
+        )
+
+    def sweep_stale_pending(self) -> list[dict[str, Any]]:
+        """Close pending W0 claims whose process is gone or that outlived the stale limit.
+
+        A closed claim becomes `abandoned`. It keeps its snapshot id and keeps counting toward
+        the worker, generation and campaign quotas, because the look may have happened.
+        """
+        now = datetime.now(UTC)
+        swept: list[dict[str, Any]] = []
+        legacy = 0
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT id, at, generation, worker_id, ast_hash, result_json "
+                "FROM w0_trial_ledger WHERE state='pending' ORDER BY id"
+            ).fetchall()
+            for trial_id, at, generation, worker_id, ast_hash, raw in rows:
+                stale = self._pending_is_stale(at, raw, now)
+                if stale is None:
+                    legacy += 1
+                    continue
+                if not stale:
+                    continue
+                self._abandon_claim(db, int(trial_id), raw, now.isoformat())
+                swept.append(
+                    {
+                        "trial_id": int(trial_id),
+                        "generation": int(generation),
+                        "worker_id": str(worker_id),
+                        "ast_hash": str(ast_hash),
+                    }
+                )
+        for item in swept:
+            self._log.warning(
+                "w0_pending_claim_abandoned",
+                generation_id=item["generation"],
+                outcome="failed",
+                state="abandoned",
+                trial_id=item["trial_id"],
+                worker_id=item["worker_id"],
+                ast_hash=item["ast_hash"],
+            )
+        if legacy:
+            self._log.info("w0_legacy_pending_reservations_kept", outcome="skipped", count=legacy)
+        return swept
+
+    def _wait_for_claim(self, trial_id: int, deadline: float) -> bool:
+        """Wait until another request's identical pending claim is finished."""
+        while True:
+            with closing(sqlite3.connect(self.ledger_db_path, timeout=30)) as conn:
+                row = conn.execute(
+                    "SELECT state FROM w0_trial_ledger WHERE id=?", (trial_id,)
+                ).fetchone()
+            if row is None or row[0] != "pending":
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(self.pending_poll_seconds)
+
+    def validate_quota_status(self, worker_id: str, generation: int) -> dict[str, int]:
+        with self._db() as db:
+            worker_used, generation_used = self._validate_counts(db, worker_id, generation)
+        return {
+            "worker_used": worker_used,
+            "worker_max": self.max_validates_per_worker,
+            "generation_used": generation_used,
+            "generation_max": self.max_validates_per_generation,
+        }
+
+    @staticmethod
+    def _validate_counts(
+        db: sqlite3.Connection, worker_id: str, generation: int
+    ) -> tuple[int, int]:
+        worker_used = db.execute(
+            "SELECT COUNT(*) FROM validate_calls WHERE generation=? AND worker_id=?",
+            (generation, worker_id),
+        ).fetchone()[0]
+        generation_used = db.execute(
+            "SELECT COUNT(*) FROM validate_calls WHERE generation=?", (generation,)
+        ).fetchone()[0]
+        return int(worker_used), int(generation_used)
+
+    def claim_validate_call(self, worker_id: str, generation: int) -> dict[str, Any] | None:
+        """Count one free validate_dsl call. Returns None when admitted, else the refusal.
+
+        validate_dsl charges no W0 quota, but every call still runs the expression over the W0
+        panel and compares it with the archive, so it is rate limited per worker and per
+        generation. The count and the insert share one transaction.
+        """
+        with self._db() as db:
+            worker_used, generation_used = self._validate_counts(db, worker_id, generation)
+            for scope, used, limit in (
+                ("worker", worker_used, self.max_validates_per_worker),
+                ("generation", generation_used, self.max_validates_per_generation),
+            ):
+                if used >= limit:
+                    return {
+                        "valid": False,
+                        "reason_code": f"VALIDATE_{scope.upper()}_LIMIT_EXHAUSTED",
+                        "error": (
+                            f"The {scope} limit of {limit} validate_dsl calls in generation "
+                            f"{generation} is used up."
+                        ),
+                    }
+            db.execute(
+                "INSERT INTO validate_calls (at, generation, worker_id) VALUES (?,?,?)",
+                (datetime.now(UTC).isoformat(), generation, worker_id),
+            )
+        return None
 
     def has_worker_evaluated(
         self,
@@ -495,6 +714,7 @@ class BoundedWorkbench:
         dedup_min = float(self.protocol.get("dedup", {}).get("behavioral_similarity_min", 0.95))
         max_sim = 0.0
         nearest_id: str | None = None
+        unverified: list[str] = []
         for cid, raw_fp in (archive_fingerprints or {}).items():
             try:
                 other_fp = deserialize_fingerprint(raw_fp)
@@ -502,8 +722,20 @@ class BoundedWorkbench:
                 if sim is not None and math.isfinite(sim) and sim > max_sim:
                     max_sim = sim
                     nearest_id = cid
-            except Exception:
-                pass
+            except Exception as exc:
+                # The archive repeats this comparison inside its insert transaction and
+                # refuses the candidate there. Here it is reported, not hidden.
+                unverified.append(cid)
+                key = (cid, type(exc).__name__)
+                if key not in self._compare_warned:
+                    self._compare_warned.add(key)
+                    self._log.warning(
+                        "w0_fingerprint_compare_failed",
+                        candidate_id=cid,
+                        outcome="skipped",
+                        exc_info=True,
+                        ast_hash=ast_hash,
+                    )
 
         return {
             "valid": True,
@@ -515,6 +747,7 @@ class BoundedWorkbench:
             "is_near_duplicate": max_sim >= dedup_min,
             "nearest_candidate_id": nearest_id,
             "max_fingerprint_similarity": _round_step(max_sim, self.rounding["correlations"]),
+            "unverified_fingerprint_ids": sorted(unverified),
             "_fingerprint": serialize_fingerprint(fp),
         }
 
@@ -563,47 +796,112 @@ class BoundedWorkbench:
                 sort_keys=True,
             ).encode()
         ).hexdigest()
-        cached_row = None
-        trial_id: int | None = None
-        with self._db() as db:
-            cached = db.execute(
-                "SELECT result_json FROM w0_trial_ledger "
-                "WHERE worker_id=? AND cache_key=? AND generation=? AND state='completed' "
-                "ORDER BY id DESC LIMIT 1",
-                (worker_id, cache_key, generation),
-            ).fetchone()
-            if cached and json.loads(cached[0]).get("_context") == context:
-                cached_row = cached[0]
-            else:
-                for scope, limit, used, known in self._quota_scopes(
-                    db, worker_id, generation, cache_key
-                ):
-                    if not known and used >= limit:
-                        return {
-                            "ok": False,
-                            "reason_code": f"W0_{scope.upper()}_QUOTA_EXHAUSTED",
-                            "error": f"The {scope} quota of {limit} W0 trials is exhausted.",
-                        }
+        claim_key = f"{worker_id}|{generation}|{cache_key}"
+        deadline = time.monotonic() + self.pending_wait_seconds
+        while True:
+            cached_row = None
+            trial_id: int | None = None
+            wait_id: int | None = None
+            with self._db() as db:
+                cached = db.execute(
+                    "SELECT result_json FROM w0_trial_ledger "
+                    "WHERE worker_id=? AND cache_key=? AND generation=? AND state='completed' "
+                    "ORDER BY id DESC LIMIT 1",
+                    (worker_id, cache_key, generation),
+                ).fetchone()
+                if cached and json.loads(cached[0]).get("_context") == context:
+                    cached_row = cached[0]
+                else:
+                    # One live pending claim per (worker, generation, cache key). A second
+                    # identical request waits for the first instead of computing it again.
+                    live = db.execute(
+                        "SELECT id, at, result_json FROM w0_trial_ledger "
+                        "WHERE claim_key=? AND state='pending'",
+                        (claim_key,),
+                    ).fetchone()
+                    now = datetime.now(UTC)
+                    stale = live is not None and (
+                        self._pending_is_stale(live[1], live[2], now) is not False
+                    )
+                    if live is not None and stale:
+                        self._abandon_claim(db, int(live[0]), live[2], now.isoformat())
+                        self._log.warning(
+                            "w0_pending_claim_abandoned",
+                            generation_id=generation,
+                            outcome="failed",
+                            state="abandoned",
+                            trial_id=int(live[0]),
+                            worker_id=worker_id,
+                            ast_hash=ast_hash,
+                        )
+                        live = None
+                    if live is not None:
+                        wait_id = int(live[0])
+                    else:
+                        for scope, limit, used, known in self._quota_scopes(
+                            db, worker_id, generation, cache_key
+                        ):
+                            if not known and used >= limit:
+                                return {
+                                    "ok": False,
+                                    "reason_code": f"W0_{scope.upper()}_QUOTA_EXHAUSTED",
+                                    "error": (
+                                        f"The {scope} quota of {limit} W0 trials is exhausted."
+                                    ),
+                                }
 
-                cur = db.execute(
-                    "INSERT INTO w0_trial_ledger "
-                    "(at, generation, worker_id, ast_hash, canonical_expression, expected_sign, "
-                    "horizon_days, cache_key, state, result_json) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                    (
-                        datetime.now(UTC).isoformat(),
-                        generation,
-                        worker_id,
-                        ast_hash,
-                        canonical_expr,
-                        expected_sign,
-                        horizon_days,
-                        cache_key,
-                        "pending",
-                        json.dumps({"snapshot_id": self.wb.snapshot.snapshot_id}),
-                    ),
+                        cur = db.execute(
+                            "INSERT INTO w0_trial_ledger "
+                            "(at, generation, worker_id, ast_hash, canonical_expression, "
+                            "expected_sign, horizon_days, cache_key, state, result_json, "
+                            "claim_key) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                            (
+                                now.isoformat(),
+                                generation,
+                                worker_id,
+                                ast_hash,
+                                canonical_expr,
+                                expected_sign,
+                                horizon_days,
+                                cache_key,
+                                "pending",
+                                json.dumps(
+                                    {
+                                        "snapshot_id": self.wb.snapshot.snapshot_id,
+                                        "_context": context,
+                                        "_claim": {
+                                            "owner": self._instance_token,
+                                            "pid": os.getpid(),
+                                        },
+                                    },
+                                    sort_keys=True,
+                                ),
+                                claim_key,
+                            ),
+                        )
+                        assert cur.lastrowid is not None
+                        trial_id = int(cur.lastrowid)
+            if wait_id is None:
+                break
+            if not self._wait_for_claim(wait_id, deadline):
+                self._log.warning(
+                    "w0_pending_claim_wait_timeout",
+                    generation_id=generation,
+                    outcome="failed",
+                    trial_id=wait_id,
+                    worker_id=worker_id,
+                    ast_hash=ast_hash,
                 )
-                assert cur.lastrowid is not None
-                trial_id = int(cur.lastrowid)
+                return {
+                    "ok": False,
+                    "quota_charged": False,
+                    "reason_code": "W0_EVALUATION_IN_PROGRESS",
+                    "error": (
+                        "An identical W0 evaluation by this worker is still running. "
+                        "Wait for its result instead of repeating the call."
+                    ),
+                }
+            # The first claim finished: the next pass reuses its result, or claims if it failed.
 
         if cached_row is not None:
             saved = json.loads(cached_row)
@@ -616,12 +914,24 @@ class BoundedWorkbench:
         try:
             mat, analysis = self.wb.values(canonical_expr)
             other_mats: dict[str, np.ndarray] = {}
+            uncomputed: list[str] = []
             for cid, expr in (archive_expressions or {}).items():
                 if cid not in lineage:
                     try:
                         other_mats[cid] = self.wb.values(expr)[0]
                     except Exception:
-                        pass
+                        # The archive factor drops out of the correlation check. The result
+                        # names it, so the gap is visible to the worker and the Critic.
+                        uncomputed.append(cid)
+                        self._log.warning(
+                            "w0_archive_factor_uncomputable",
+                            candidate_id=cid,
+                            generation_id=generation,
+                            outcome="skipped",
+                            exc_info=True,
+                            trial_id=trial_id,
+                            worker_id=worker_id,
+                        )
 
             settings = self.wb.settings.model_copy(update={"primary_horizon": horizon_days})
             eval_res = evaluate_factor(
@@ -707,6 +1017,15 @@ class BoundedWorkbench:
                     edits = ast_diff(p_tree, c_tree)
                 except Exception:
                     edits = None
+                    self._log.warning(
+                        "w0_parent_ast_diff_failed",
+                        candidate_id=parent_record.get("candidate_id"),
+                        generation_id=generation,
+                        outcome="skipped",
+                        exc_info=True,
+                        trial_id=trial_id,
+                        worker_id=worker_id,
+                    )
                 parent_delta = {
                     "parent_id": parent_record["candidate_id"],
                     "ast_diff": edits,
@@ -790,6 +1109,8 @@ class BoundedWorkbench:
                     "max_fingerprint_similarity": val["max_fingerprint_similarity"],
                     "nearest_fingerprint_id": val["nearest_candidate_id"],
                     "is_near_duplicate": val["is_near_duplicate"],
+                    "unverified_fingerprint_ids": val["unverified_fingerprint_ids"],
+                    "uncomputed_archive_ids": sorted(uncomputed),
                 },
                 "diagnostic_flags": flags,
                 "w0_fitness": _round_step(fitness, steps["fitness"]),
@@ -814,14 +1135,25 @@ class BoundedWorkbench:
         except BaseException:
             with self._db() as db:
                 db.execute(
-                    "UPDATE w0_trial_ledger SET state='failed' WHERE id=? AND state='pending'",
+                    "UPDATE w0_trial_ledger SET state='failed', claim_key=NULL "
+                    "WHERE id=? AND state='pending'",
                     (trial_id,),
                 )
+            self._log.error(
+                "w0_evaluation_failed",
+                generation_id=generation,
+                outcome="failed",
+                exc_info=True,
+                trial_id=trial_id,
+                worker_id=worker_id,
+                ast_hash=ast_hash,
+            )
             raise
 
         with self._db() as db:
             db.execute(
-                "UPDATE w0_trial_ledger SET state='completed', result_json=? WHERE id=?",
+                "UPDATE w0_trial_ledger SET state='completed', claim_key=NULL, result_json=? "
+                "WHERE id=?",
                 (json.dumps(payload, sort_keys=True), trial_id),
             )
         out = {k: v for k, v in payload.items() if not k.startswith("_")}
