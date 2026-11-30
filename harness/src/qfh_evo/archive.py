@@ -1160,6 +1160,7 @@ class ShareInfoArchive:
         A report updates a candidate only when the file name is a candidate id, the body
         passes the strict released-report schema, the candidate has a committed publication,
         and the report's candidate id, AST hash and protocol id and version match that
+        publication. An `invalid_manifest` verdict needs only the candidate id and the
         publication. Anything else is logged once and left alone.
         """
         updated: list[dict[str, Any]] = []
@@ -1207,14 +1208,19 @@ class ShareInfoArchive:
                 if row["ast_hash"] is None:
                     self._ignore_feedback(name, digest, "no_publication_record", candidate_id=cid)
                     continue
+                # An `invalid_manifest` verdict means the evaluator refused the manifest itself,
+                # possibly because its protocol differs from the evaluator's. That verdict
+                # carries the evaluator's protocol and no AST hash, and it only ever closes a
+                # candidate, so it is accepted without the protocol match.
+                refused = report.tier == INVALID_MANIFEST_TIER
                 hash_ok = report.ast_hash == row["ast_hash"] or (
-                    report.tier == INVALID_MANIFEST_TIER and report.ast_hash is None
+                    refused and report.ast_hash is None
                 )
-                if (
-                    not hash_ok
-                    or report.protocol_id != row["protocol_id"]
-                    or report.protocol_version != row["protocol_version"]
-                ):
+                protocol_ok = refused or (
+                    report.protocol_id == row["protocol_id"]
+                    and report.protocol_version == row["protocol_version"]
+                )
+                if not hash_ok or not protocol_ok:
                     self._ignore_feedback(name, digest, "binding_mismatch", candidate_id=cid)
                     continue
                 db.execute(

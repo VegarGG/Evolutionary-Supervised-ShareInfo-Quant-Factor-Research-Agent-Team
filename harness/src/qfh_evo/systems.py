@@ -60,13 +60,17 @@ class EvaluatorSettings(_Frozen):
     max_manifest_bytes: int = Field(gt=0)
     max_feedback_bytes: int = Field(gt=0)
     max_evaluation_attempts: int = Field(ge=1)
+    poll_interval_seconds: float = Field(gt=0)
+    min_poll_interval_seconds: float = Field(gt=0)
     poll_failure_backoff_seconds: float = Field(gt=0)
     max_consecutive_poll_failures: int = Field(ge=1)
 
 
 class LauncherSettings(_Frozen):
     evaluator_ready_timeout_seconds: float = Field(gt=0)
+    evaluator_ready_poll_seconds: float = Field(gt=0)
     evaluator_stop_timeout_seconds: float = Field(gt=0)
+    evaluator_kill_timeout_seconds: float = Field(gt=0)
     final_drain_timeout_seconds: float = Field(gt=0)
     feedback_wait_seconds: float = Field(ge=0)
     feedback_poll_seconds: float = Field(gt=0)

@@ -44,15 +44,39 @@ def setup_evaluator(root, options, **kwargs):
 
 
 def manifest(ev, snapshot, cid="cand_0001", expr="Rank($close)"):
+    """A contract-complete outbox manifest (qfh_evo.ipc.OutboxManifest) for one expression."""
     compiled = compile_expression(expr, ev.limits)
+    stamp = "2026-01-05T00:00:00+00:00"
     return dict(
+        schema="qfh_evo.outbox_manifest.v2",
         candidate_id=cid,
+        published_at=stamp,
+        generation=1,
+        publish_generation=1,
         protocol_id=ev.protocol["protocol_id"],
+        protocol_version=ev.protocol_version,
         research_snapshot_id=snapshot.snapshot_id,
         expected_sign=1,
         horizon_days=1,
         ast_hash=compiled.analysis.canonical_hash,
         canonical_expression=compiled.analysis.canonical,
+        economic_family="momentum_trend",
+        variation_op="explore",
+        parent_ids=[],
+        rationale=dict(hypothesis="Fixture.", mechanism="Fixture.", falsification="Fixture."),
+        w0_self_assessment={},
+        critic_review=dict(
+            review_id=1,
+            candidate_id=cid,
+            verdict="approve",
+            economic_plausibility="acceptable",
+            parsimony_assessment="acceptable",
+            critique_summary="Fixture approval for evaluator tests.",
+            reviewed_at=stamp,
+            reviewer_session_id="critic-fixture",
+            reviewer_actor="critic",
+            reviewer_role="critic",
+        ),
     )
 
 

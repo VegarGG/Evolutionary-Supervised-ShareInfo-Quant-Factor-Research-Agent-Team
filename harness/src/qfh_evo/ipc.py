@@ -38,6 +38,9 @@ from qfr_core.contracts import DiagnosticFlag, ReasonCode
 OUTBOX_MANIFEST_SCHEMA = "qfh_evo.outbox_manifest.v2"
 RELEASED_REPORT_SCHEMA = "qfh_evo.released_report.v1"
 RELEASED_VISIBILITY = "research_released_enums_only"
+EVALUATOR_STATUS_SCHEMA = "qfh_evo.evaluator_status.v1"
+# Lives in the feedback directory. The name starts with a dot, so feedback readers skip it.
+EVALUATOR_STATUS_FILE = ".evaluator.status.json"
 
 CANDIDATE_ID_PATTERN = r"^cand_[0-9]{4,}$"
 _CANDIDATE_ID_RE = re.compile(r"cand_[0-9]{4,}")
@@ -199,6 +202,16 @@ class ReleasedReport(_Strict):
     diagnostic_flags: list[Annotated[str, AfterValidator(_diagnostic_flag)]] = Field(max_length=32)
 
 
+class EvaluatorStatus(_Strict):
+    """Daemon liveness the evaluator publishes for its launcher. No measurement content."""
+
+    schema_id: Literal["qfh_evo.evaluator_status.v1"] = Field(alias="schema")
+    state: Literal["ready", "stopped"]
+    pid: StrictInt = Field(ge=1)
+    updated_at: IsoTimestamp
+    evaluator_code_version: str = Field(min_length=1, max_length=200)
+
+
 class ManifestRejection(StrEnum):
     """Why the evaluator refused an outbox entry. Stored in the owner-private trial ledger."""
 
@@ -216,6 +229,10 @@ class ManifestRejection(StrEnum):
     AST_HASH_MISMATCH = "AST_HASH_MISMATCH"
     SNAPSHOT_LINEAGE_MISMATCH = "SNAPSHOT_LINEAGE_MISMATCH"
     CRITIC_REVIEW_MISMATCH = "CRITIC_REVIEW_MISMATCH"
+    # A later entry for a candidate id that already received an `invalid_manifest` verdict.
+    CANDIDATE_ALREADY_TERMINAL = "CANDIDATE_ALREADY_TERMINAL"
+    # Validation itself kept failing on this entry with an unexpected error.
+    VALIDATION_ERROR = "VALIDATION_ERROR"
 
 
 # The released enum each rejection maps to. Research never sees the precise rejection.
@@ -248,6 +265,8 @@ class ManifestError(ValueError):
             self.reason_code = reason_code
         elif rejection in _STRUCTURAL:
             self.reason_code = ReasonCode.SCHEMA_INVALID
+        elif rejection is ManifestRejection.VALIDATION_ERROR:
+            self.reason_code = ReasonCode.INTERNAL_ERROR
         else:
             self.reason_code = ReasonCode.DECLARATION_MISMATCH
 

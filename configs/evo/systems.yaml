@@ -51,13 +51,21 @@ evaluator:
   # After this many failed attempts in one evaluator process a manifest is left for the
   # next restart, so one failing manifest cannot spin the daemon.
   max_evaluation_attempts: 3
+  # Daemon mode: seconds between outbox polls, and the smallest interval a caller may ask for.
+  poll_interval_seconds: 0.5
+  min_poll_interval_seconds: 0.02
   poll_failure_backoff_seconds: 2.0
   # Daemon mode stops with a non-zero exit after this many failed polls in a row.
   max_consecutive_poll_failures: 30
 
 launcher:
+  # The paired launcher starts research only after the evaluator daemon reports ready.
   evaluator_ready_timeout_seconds: 120.0
+  evaluator_ready_poll_seconds: 0.1
+  # SIGTERM, then SIGKILL after the stop timeout, then at most the kill timeout to reap it.
   evaluator_stop_timeout_seconds: 10.0
+  evaluator_kill_timeout_seconds: 5.0
+  # The final `--once` drain always runs after the daemon stops, bounded by this timeout.
   final_drain_timeout_seconds: 900.0
   # How long the runner waits for released feedback after a generation publishes.
   feedback_wait_seconds: 120.0

@@ -8,11 +8,10 @@ Workbench, ShareInfo Archive, and independent evaluator using synthetic data and
 from __future__ import annotations
 
 import json
-import os
 import shutil
-import subprocess
-import sys
+import sqlite3
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 import httpx
@@ -23,9 +22,15 @@ from qfr_core.data.snapshot import SnapshotData, SnapshotSource, ZoneDirs
 from qfr_eval.ingest.config import load_epoch
 from qfr_eval.ingest.zones import build_zones
 
-from qfh.budget import BudgetPolicy, Ledger
-from qfh_evo.guard import load_evo_roles_config
+from qfh.budget import BudgetPolicy
+from qfh_evo.guard import load_evo_roles_config, make_synthetic_ledger
 from qfh_evo.runner import run_evolution_campaign
+from qfh_evo.supervisor import (
+    SupervisedEvaluator,
+    restore_committed_manifests,
+    run_supervised,
+    settle_archive,
+)
 
 
 class ScriptedHeteroLLM:
@@ -389,16 +394,21 @@ class ScriptedHeteroLLM:
         )
 
 
-def _subprocess_env(repo: Path) -> dict[str, str]:
-    py_paths = [
-        str(repo / "harness/src"),
-        str(repo / "packages/qfr_core/src"),
-        str(repo / "packages/qfr_eval/src"),
-    ]
-    existing = os.environ.get("PYTHONPATH", "")
-    if existing:
-        py_paths.append(existing)
-    return {**os.environ, "PYTHONPATH": os.pathsep.join(py_paths)}
+def _official_ledger_counts(owner_private_dir: Path) -> dict[str, int]:
+    """Read-only counts from the campaign's official ledger for the final assertions."""
+    uri = (owner_private_dir / "official_trial_ledger.sqlite3").as_uri() + "?mode=ro"
+    terminal = ("w2_pass", "w1_pass", "rejected")
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        tiers = [row[0] for row in db.execute("SELECT tier FROM trial_ledger")]
+        counts = {
+            table: int(db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+            for table in ("invalid_manifests", "evaluation_failures", "ledger_bindings")
+        }
+    return {
+        "official_trials": len(tiers),
+        "official_terminal": sum(tier in terminal for tier in tiers),
+        **counts,
+    }
 
 
 def _build_smoke_dataset(private_dir: Path, repo: Path) -> None:
@@ -477,69 +487,91 @@ def main() -> None:
             concurrency=4,
             max_requests_per_step=20,
         )
-        synthetic_ledger = Ledger(tmp_dir / "synthetic-spend.sqlite3", policy)
-        sub_env = _subprocess_env(repo)
+        # An explicit synthetic ledger in the temp folder. The campaign ledger is never opened.
+        synthetic_ledger = make_synthetic_ledger(tmp_dir / "synthetic-spend.sqlite3", policy)
         results = {}
         for profile_name, worker_model, camp_id in (
             ("glm_hetero", "glm-5.3-flash", "offline-smoke-glm"),
             ("deepseek_glm_hybrid", "deepseek-flash", "offline-smoke-hybrid"),
         ):
             scripted = ScriptedHeteroLLM(profiles[profile_name]["roles"])
-            eval_proc = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-m",
-                    "qfh_evo.evaluator",
-                    "--private",
-                    str(tmp_dir),
-                    "--dataset",
-                    "csi300_s1",
-                    "--campaign-id",
-                    camp_id,
-                    "--daemon",
-                    "--poll-interval-seconds",
-                    "0.1",
-                ],
-                env=sub_env,
+            camp_root = tmp_dir / "evo-campaigns" / camp_id
+            evaluator = SupervisedEvaluator(
+                private_dir=tmp_dir,
+                dataset_key="csi300_s1",
+                campaign_id=camp_id,
+                poll_interval_seconds=0.1,
             )
-            try:
-                summary = run_evolution_campaign(
+            # The same supervised lifecycle as the paired launcher: ready before research,
+            # liveness probe during it, stop and final drain after it.
+            run = run_supervised(
+                evaluator,
+                lambda alive, s=scripted, p=profile_name, c=camp_id: run_evolution_campaign(
                     private_dir=tmp_dir,
                     dataset_key="csi300_s1",
-                    campaign_id=camp_id,
+                    campaign_id=c,
                     generations=2,
-                    profile_name=profile_name,
+                    profile_name=p,
                     sublimit_cny=5.0,
                     feedback_wait_seconds=10.0,
-                    http_client_factory=lambda s=scripted: httpx.Client(
+                    http_client_factory=lambda: httpx.Client(
                         transport=httpx.MockTransport(s.handler)
                     ),
                     ledger_override=synthetic_ledger,
-                )
-            finally:
-                eval_proc.terminate()
-                try:
-                    eval_proc.wait(timeout=5.0)
-                except subprocess.TimeoutExpired:
-                    eval_proc.kill()
-                    eval_proc.wait(timeout=5.0)
+                    evaluator_alive=alive,
+                ),
+                before_drain=lambda c=camp_root: restore_committed_manifests(c),
+            )
+            if run.error is not None:
+                log_tail = ""
+                if evaluator.log_path.is_file():
+                    log_tail = evaluator.log_path.read_text(encoding="utf-8")[-4000:]
+                raise AssertionError(
+                    f"Smoke campaign failed ({profile_name}): {run.error!r}\n{log_tail}"
+                ) from run.error
+            summary = run.result
+            settled = settle_archive(camp_root)
+            assert summary is not None and settled is not None
+            archive, frontier = settled
+            tiers = frontier["tier_counts"]
+            published = archive.publication_counts(1)["published_total"]
+            official = _official_ledger_counts(evaluator.owner_private_dir)
             expected_models = {"glm-5.4", worker_model}
-            if (
-                scripted.models_seen != expected_models
-                or summary["final_frontier"]["total_candidates"] != 2
-                or scripted.roles_seen != {"orchestrator", "factor_worker", "critic"}
-                or sum(
-                    summary["final_frontier"]["tier_counts"][tier]
-                    for tier in ("w2_pass", "w1_pass", "rejected")
+            checks = {
+                "models": scripted.models_seen == expected_models,
+                "roles": scripted.roles_seen == {"orchestrator", "factor_worker", "critic"},
+                "campaign_completed": summary["status"] == "completed",
+                "two_generations_completed": [g["status"] for g in summary["generations"]]
+                == ["completed", "completed"],
+                "two_candidates": frontier["total_candidates"] == 2,
+                "all_published": published == 2 and tiers["not_published"] == 0,
+                # Every published candidate has a terminal official verdict: none is still
+                # pending and none was refused at the manifest boundary.
+                "no_pending": tiers["pending"] == 0,
+                "no_invalid_manifest": tiers["invalid_manifest"] == 0,
+                "terminal_tier_per_publication": sum(
+                    tiers[tier] for tier in ("w2_pass", "w1_pass", "rejected")
                 )
-                != 2
-            ):
+                == published,
+                "official_trial_per_publication": official["official_trials"] == published
+                and official["official_terminal"] == published,
+                "no_quarantine_or_failure": official["invalid_manifests"] == 0
+                and official["evaluation_failures"] == 0,
+                "ledger_bound_once": official["ledger_bindings"] == 1,
+                "evaluator_ready": run.evaluator["ready"] is True,
+                "evaluator_survived": run.evaluator["exited_before_stop"] is False,
+                "final_drain_ok": run.evaluator["final_drain"]["status"] == "ok",
+            }
+            if not all(checks.values()):
                 diag = json.dumps(
                     {
                         "profile": profile_name,
+                        "failed_checks": sorted(k for k, ok in checks.items() if not ok),
                         "models_seen": sorted(scripted.models_seen),
                         "generations": summary["generations"],
-                        "frontier": summary["final_frontier"],
+                        "tier_counts": tiers,
+                        "official": official,
+                        "evaluator": run.evaluator,
                     },
                     indent=2,
                 )
@@ -547,8 +579,11 @@ def main() -> None:
             results[profile_name] = {
                 "models_verified": sorted(scripted.models_seen),
                 "generations": len(summary["generations"]),
-                "candidates_evolved": summary["final_frontier"]["total_candidates"],
-                "tier_counts": summary["final_frontier"]["tier_counts"],
+                "candidates_evolved": frontier["total_candidates"],
+                "published": published,
+                "tier_counts": tiers,
+                "official_trials": official["official_trials"],
+                "final_drain": run.evaluator["final_drain"]["status"],
                 "synthetic_calls": summary["spend"]["campaign_calls"],
             }
         print(

@@ -11,7 +11,7 @@ import polars as pl
 import pytest
 from qfr_core.config import EpochConfig, WindowConfig
 from qfr_core.data.panel import DATE
-from qfr_core.data.snapshot import ZoneDirs, write_snapshot
+from qfr_core.data.snapshot import ZoneDirs
 from qfr_eval.ingest.cn_etf import observations_to_snapshot_data
 from qfr_eval.ingest.zones import build_zones
 
@@ -307,19 +307,27 @@ def test_daemon_archive_evaluator_e2e_and_w3_zero_leak_invariant(tmp_path: Path)
             .otherwise(pl.col("close"))
             .alias("close")
         )
-        pert_snap = write_snapshot(
-            tmp_path / "snapshots_pert/full",
-            "full",
+        # The perturbed world is a paired full + research build, as a real dataset is. The
+        # evaluator only accepts a manifest bound to the research snapshot cut from its own
+        # full snapshot, so the copied manifest is re-bound to the perturbed pair.
+        pert_built = build_zones(
+            ZoneDirs.under(tmp_path / "snapshots_pert"),
             full_data.__class__(
                 panel=perturbed_panel,
                 membership=full_data.membership,
                 calendar=full_data.calendar,
             ),
             full_source,
+            epoch,
+            ["full", "research"],
         )
+        pert_snap = pert_built.snapshots["full"]
         ipc2 = tmp_path / "ipc2"
         (ipc2 / "outbox").mkdir(parents=True)
-        (ipc2 / "outbox" / f"{cid}.json").write_bytes((ipc / "outbox" / f"{cid}.json").read_bytes())
+        rebound = json.loads((ipc / "outbox" / f"{cid}.json").read_text(encoding="utf-8"))
+        assert rebound["research_snapshot_id"] == built.snapshots["research"].snapshot_id
+        rebound["research_snapshot_id"] = pert_built.snapshots["research"].snapshot_id
+        (ipc2 / "outbox" / f"{cid}.json").write_text(json.dumps(rebound), encoding="utf-8")
         ev_zone2 = IndependentEvaluator(
             full_snapshot_path=pert_snap.path,
             protocol=full_proto,

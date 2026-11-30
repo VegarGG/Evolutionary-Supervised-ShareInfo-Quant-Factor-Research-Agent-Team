@@ -208,6 +208,19 @@ def require_loopback_url(url: str) -> str:
     return url
 
 
+def without_credentials(source: Mapping[str, str] | None = None) -> dict[str, str]:
+    """An environment with every credential-like or provider-endpoint variable removed.
+
+    For child processes that need no model access at all, such as the evaluator.
+    """
+    base = os.environ if source is None else source
+    return {
+        name: value
+        for name, value in base.items()
+        if not _SENSITIVE_ENV.search(name) and not _PROVIDER_ENDPOINT_ENV.match(name)
+    }
+
+
 def build_dsh_child_env(
     *,
     dsh_home: Path,
@@ -672,6 +685,49 @@ def install_dsh_plugin(dsh_bin: Path, dsh_home: Path, profile: str = "sdk") -> N
             raise RuntimeError(f"dsh plugin {' '.join(cmd_args)} failed ({proc.returncode}): {err}")
 
 
+def _validate_campaign_request(dataset_key: str, generations: int) -> None:
+    if dataset_key not in DATASET_SPECS:
+        raise ValueError(f"unknown dataset {dataset_key}; choose from {sorted(DATASET_SPECS)}")
+    max_generations = load_systems_config().campaign.max_generations
+    if not 1 <= generations <= max_generations:
+        raise ValueError(
+            f"--generations must be between 1 and {max_generations} "
+            "(campaign.max_generations in configs/evo/systems.yaml)"
+        )
+
+
+def preflight_campaign(
+    *,
+    private_dir: Path,
+    dataset_key: str,
+    campaign_id: str,
+    generations: int = 1,
+    profile_name: str = "glm_hetero",
+    sublimit_cny: float | None = None,
+    ledger_override: Ledger | None = None,
+    offline: bool = False,
+) -> None:
+    """Every refusal a launch can meet, raised before any process starts or folder is made.
+
+    The paired launcher calls this before it starts the evaluator, so a refused launch leaves
+    no campaign folder behind. `run_evolution_campaign` makes the same checks again itself.
+    Raises BudgetRefused, ValueError or RuntimeError.
+    """
+    _validate_campaign_request(dataset_key, generations)
+    roles_cfg = load_evo_roles_config(REPO_ROOT / "configs/evo/roles.yaml")
+    open_stage_a_ledger(
+        private_dir=private_dir,
+        roles_cfg=roles_cfg,
+        campaign_id=campaign_id,
+        sublimit_cny=sublimit_cny,
+        ledger_override=ledger_override,
+        offline=offline,
+    )
+    resolve_upstream_credentials(private_dir, roles_cfg, profile_name, offline=offline)
+    zones = ZoneDirs.under(private_dir / DATASET_SPECS[dataset_key]["dir"] / "snapshots")
+    current_snapshot(zones.research)
+
+
 def run_evolution_campaign(
     *,
     private_dir: Path,
@@ -693,14 +749,8 @@ def run_evolution_campaign(
     ended incomplete or failed is retried under a new session id. The returned summary
     carries `status`: `completed` only when every requested generation completed.
     """
-    if dataset_key not in DATASET_SPECS:
-        raise ValueError(f"unknown dataset {dataset_key}; choose from {sorted(DATASET_SPECS)}")
+    _validate_campaign_request(dataset_key, generations)
     systems = load_systems_config()
-    if not 1 <= generations <= systems.campaign.max_generations:
-        raise ValueError(
-            f"--generations must be between 1 and {systems.campaign.max_generations} "
-            "(campaign.max_generations in configs/evo/systems.yaml)"
-        )
     dspec = DATASET_SPECS[dataset_key]
     roles_cfg = load_evo_roles_config(REPO_ROOT / "configs/evo/roles.yaml")
     proto_path = REPO_ROOT / dspec["protocol"]
