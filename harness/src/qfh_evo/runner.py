@@ -19,7 +19,8 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,6 +37,7 @@ from qfh_evo.archive import ShareInfoArchive
 from qfh_evo.bounded_workbench import BoundedWorkbench
 from qfh_evo.daemon import ResearchDaemonServer, ResearchDaemonState
 from qfh_evo.datasets import DATASET_SPECS, REPO_ROOT
+from qfh_evo.eventlog import get_event_log
 from qfh_evo.guard import (
     MultiRouteGuardProxy,
     StageASpendLedger,
@@ -44,6 +46,7 @@ from qfh_evo.guard import (
     open_campaign_ledger,
 )
 from qfh_evo.protocol_card import build_public_protocol_card
+from qfh_evo.systems import load_systems_config
 
 # The only value a DSH child ever holds as a model credential is the guard's loopback relay
 # key. Upstream credentials stay in the guard process.
@@ -567,6 +570,83 @@ def write_dsh_evo_patch(
     }
 
 
+@dataclass(frozen=True)
+class ResearchState:
+    """The research-zone services one campaign folder holds (W0 only)."""
+
+    workbench: BoundedWorkbench
+    archive: ShareInfoArchive
+    daemon_state: ResearchDaemonState
+
+
+def build_research_state(
+    *,
+    research_snapshot_path: Path,
+    public_card: dict[str, Any],
+    roles_cfg: dict[str, Any],
+    camp_root: Path,
+    dataset_label: str,
+    root_session_claims: int,
+) -> ResearchState:
+    """Build the workbench, archive and daemon state for the SDK runner and the web UI.
+
+    Both entry points get the same W0 quotas, campaign caps and fail-closed session rules.
+    `root_session_claims` is 0 for the SDK runner, which registers every root session id
+    itself before DSH starts.
+    """
+    budget = roles_cfg["stage_a_budget"]
+    limits = load_systems_config().campaign
+    workbench = BoundedWorkbench(
+        research_snapshot_path,
+        public_card,
+        camp_root / "research" / "w0_trials.sqlite3",
+        max_evals_per_worker=int(budget["worker_w0_eval_quota"]),
+        max_evals_per_generation=int(budget["generation_w0_eval_quota"]),
+        max_evals_per_campaign=int(budget["campaign_w0_eval_quota"]),
+    )
+    archive = ShareInfoArchive(
+        camp_root / "research" / "archive.sqlite3",
+        camp_root / "ipc" / "outbox",
+        camp_root / "ipc" / "feedback",
+    )
+    daemon_state = ResearchDaemonState(
+        workbench=workbench,
+        archive=archive,
+        protocol_id=str(public_card["protocol"]["protocol_id"]),
+        dataset_label=dataset_label,
+        limits=limits,
+        root_session_claims=root_session_claims,
+    )
+    return ResearchState(workbench=workbench, archive=archive, daemon_state=daemon_state)
+
+
+@contextmanager
+def generation_attempt(
+    state: ResearchState, generation: int, session_prefix: str
+) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
+    """Journal one runner attempt at a generation and register its root session.
+
+    Every attempt gets its own session id (`<prefix>`, then `<prefix>-a2`, ...), so a retry
+    never collides with the DSH session of an earlier attempt. The attempt is closed as
+    `failed` unless the caller sets `outcome["status"]`, including when the body raises.
+    """
+    attempt = state.archive.begin_generation_attempt(generation, session_prefix)
+    # The orchestrator agent may open this generation and no later one.
+    state.daemon_state.set_generation_ceiling(generation)
+    state.daemon_state.register_root_session(attempt["session_id"], generation=generation)
+    outcome: dict[str, Any] = {"status": "failed", "detail": {}}
+    try:
+        yield attempt, outcome
+    except BaseException as exc:
+        outcome["status"] = "failed"
+        outcome["detail"].setdefault("error_type", type(exc).__name__)
+        raise
+    finally:
+        outcome["generation_status"] = state.archive.finish_generation_attempt(
+            generation, attempt["attempt"], outcome["status"], outcome["detail"]
+        )
+
+
 def _toolchain_path() -> str:
     setup_tools = REPO_ROOT.parent / ".mac-studio-setup/tools"
     extra = [
@@ -603,17 +683,31 @@ def run_evolution_campaign(
     feedback_wait_seconds: float = 0.0,
     http_client_factory=None,
     ledger_override: Ledger | None = None,
+    evaluator_alive: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
-    """Execute a multi-generation evolutionary campaign via native DeepSeekHarness SDK (W0 only)."""
+    """Execute a multi-generation evolutionary campaign via native DeepSeekHarness SDK (W0 only).
+
+    `evaluator_alive` is the launcher's liveness probe for the out-of-process evaluator. When
+    it reports the evaluator gone, the campaign stops before spending on another generation.
+    A generation that already completed in this campaign folder is skipped, and one that
+    ended incomplete or failed is retried under a new session id. The returned summary
+    carries `status`: `completed` only when every requested generation completed.
+    """
     if dataset_key not in DATASET_SPECS:
         raise ValueError(f"unknown dataset {dataset_key}; choose from {sorted(DATASET_SPECS)}")
+    systems = load_systems_config()
+    if not 1 <= generations <= systems.campaign.max_generations:
+        raise ValueError(
+            f"--generations must be between 1 and {systems.campaign.max_generations} "
+            "(campaign.max_generations in configs/evo/systems.yaml)"
+        )
     dspec = DATASET_SPECS[dataset_key]
     roles_cfg = load_evo_roles_config(REPO_ROOT / "configs/evo/roles.yaml")
     proto_path = REPO_ROOT / dspec["protocol"]
     pub_card = build_public_protocol_card(
         proto_path, REPO_ROOT / "configs/release_policies/default_v1.yaml"
     )
-    protocol_id = str(pub_card["protocol"]["protocol_id"])
+    log = get_event_log("qfh-evo-runner", "research")
 
     # Spend authority and credentials are checked before any campaign state is created.
     offline = http_client_factory is not None
@@ -631,36 +725,39 @@ def run_evolution_campaign(
     res_snap_path = current_snapshot(zones.research)
 
     camp_root = private_dir / "evo-campaigns" / campaign_id
-    research_dir = camp_root / "research"
-    ipc_dir = camp_root / "ipc"
     dsh_home = camp_root / "dsh-home"
     workspace = isolated_workspace(camp_root)
 
-    b_cfg = roles_cfg["stage_a_budget"]
-    bwb = BoundedWorkbench(
-        res_snap_path,
-        pub_card,
-        research_dir / "w0_trials.sqlite3",
-        max_evals_per_worker=int(b_cfg["worker_w0_eval_quota"]),
-        max_evals_per_generation=int(b_cfg["generation_w0_eval_quota"]),
-    )
-    archive = ShareInfoArchive(
-        research_dir / "archive.sqlite3",
-        ipc_dir / "outbox",
-        ipc_dir / "feedback",
-    )
-    daemon_state = ResearchDaemonState(
-        workbench=bwb,
-        archive=archive,
-        protocol_id=protocol_id,
+    state = build_research_state(
+        research_snapshot_path=res_snap_path,
+        public_card=pub_card,
+        roles_cfg=roles_cfg,
+        camp_root=camp_root,
         dataset_label=dspec["label"],
+        root_session_claims=0,
     )
+    archive = state.archive
+    daemon_state = state.daemon_state
 
     dsh_bin = Path(sys.executable).with_name("dsh")
     install_dsh_plugin(dsh_bin, dsh_home, profile="sdk")
 
     generation_logs: list[dict[str, Any]] = []
     started_wall = time.monotonic()
+    campaign_status = "completed"
+    stop_reason: str | None = None
+
+    def evaluator_gone(generation: int, stage: str) -> bool:
+        if evaluator_alive is None or evaluator_alive():
+            return False
+        log.error(
+            "evaluator_unavailable",
+            generation_id=generation,
+            run_id=campaign_id,
+            outcome="failed",
+            stage=stage,
+        )
+        return True
 
     with (
         ResearchDaemonServer(daemon_state) as daemon,
@@ -690,7 +787,21 @@ def run_evolution_campaign(
 
         for gen_idx in range(1, generations + 1):
             gen_t0 = time.monotonic()
-            archive.ensure_generation(gen_idx, f"Generation {gen_idx} campaign turn")
+            if archive.generation_status(gen_idx) == "completed":
+                gen_record: dict[str, Any] = {
+                    "generation": gen_idx,
+                    "status": "completed",
+                    "skipped": "already_completed",
+                }
+                generation_logs.append(gen_record)
+                continue
+            # No evaluator, no research spend: checked before the generation is opened.
+            if evaluator_gone(gen_idx, "before_generation"):
+                campaign_status, stop_reason = "incomplete", "evaluator_unavailable"
+                generation_logs.append(
+                    {"generation": gen_idx, "status": "not_started", "reason": stop_reason}
+                )
+                break
             prompt = (
                 f"Execute Generation {gen_idx} of {generations} on {dspec['label']}.\n"
                 f"Market context: {dspec['market_note']}\n"
@@ -710,47 +821,67 @@ def run_evolution_campaign(
                     "candidates, and call publish_generation_survivors."
                 )
             )
-            with DeepSeekHarness(
-                dsh_bin=str(dsh_bin),
-                dsh_home=str(dsh_home),
-                cwd=str(workspace),
-                runtime_cwd=str(workspace),
-                profile="sdk",
-                patches=(str(patch_file),),
-                provider=orch["provider"],
-                model=orch["model"],
-                max_tokens=int(orch["max_tokens"]),
-                reasoning_effort=orch["effective_effort"] or None,
-                base_url=guard.anthropic_base_url,
-                api_key=guard.local_key,
-                env=session_cfg.env,
-                request_timeout_seconds=600.0,
-                shutdown_timeout_seconds=15.0,
-            ) as harness:
-                run_res = harness.run(
-                    prompt,
-                    session_id=f"{campaign_id}-gen{gen_idx}",
-                )
+            with generation_attempt(state, gen_idx, f"{campaign_id}-gen{gen_idx}") as (
+                attempt,
+                outcome,
+            ):
+                with DeepSeekHarness(
+                    dsh_bin=str(dsh_bin),
+                    dsh_home=str(dsh_home),
+                    cwd=str(workspace),
+                    runtime_cwd=str(workspace),
+                    profile="sdk",
+                    patches=(str(patch_file),),
+                    provider=orch["provider"],
+                    model=orch["model"],
+                    max_tokens=int(orch["max_tokens"]),
+                    reasoning_effort=orch["effective_effort"] or None,
+                    base_url=guard.anthropic_base_url,
+                    api_key=guard.local_key,
+                    env=session_cfg.env,
+                    request_timeout_seconds=600.0,
+                    shutdown_timeout_seconds=15.0,
+                ) as harness:
+                    run_res = harness.run(prompt, session_id=attempt["session_id"])
 
-            # Passive IPC wait only: IndependentEvaluator runs in a separate OS process.
-            outbox_cids = [p.stem for p in sorted((ipc_dir / "outbox").glob("cand_*.json"))]
-            if feedback_wait_seconds > 0 and outbox_cids:
-                deadline = time.monotonic() + feedback_wait_seconds
-                while time.monotonic() < deadline:
-                    if all((ipc_dir / "feedback" / f"{cid}.json").is_file() for cid in outbox_cids):
-                        break
-                    time.sleep(0.05)
-            released_reports = archive.sync_released_feedback()
+                # Passive IPC wait only: IndependentEvaluator runs in a separate OS process.
+                released_reports = archive.sync_released_feedback()
+                if feedback_wait_seconds > 0:
+                    deadline = time.monotonic() + feedback_wait_seconds
+                    while archive.pending_publications() and time.monotonic() < deadline:
+                        if evaluator_alive is not None and not evaluator_alive():
+                            break
+                        time.sleep(systems.launcher.feedback_poll_seconds)
+                        released_reports.extend(archive.sync_released_feedback())
+                awaiting = archive.pending_publications()
+                evaluator_lost = evaluator_gone(gen_idx, "after_generation")
+
+                dsh_completed = run_res.finish_reason == "completed"
+                if dsh_completed and not evaluator_lost:
+                    outcome["status"] = "completed"
+                else:
+                    outcome["status"] = "incomplete"
+                    outcome["detail"]["reason"] = (
+                        "evaluator_unavailable" if evaluator_lost else "dsh_run_not_completed"
+                    )
+                outcome["detail"]["dsh_finish_reason"] = str(run_res.finish_reason)
+                outcome["detail"]["awaiting_feedback"] = awaiting
+
             frontier_now = archive.frontier_summary()
-
             gen_record = {
                 "generation": gen_idx,
+                "status": outcome["generation_status"],
+                "attempt": attempt["attempt"],
+                "attempt_status": outcome["status"],
+                "session_id": attempt["session_id"],
+                "interrupted_attempts": attempt["interrupted_attempts"],
                 "elapsed_seconds": round(time.monotonic() - gen_t0, 2),
                 "dsh_finish_reason": run_res.finish_reason,
                 "orchestrator_summary": run_res.final_response[:1200]
                 if run_res.final_response
                 else "",
                 "newly_evaluated_reports": released_reports,
+                "awaiting_feedback": awaiting,
                 "tier_counts": frontier_now["tier_counts"],
                 "total_candidates": frontier_now["total_candidates"],
                 "spend_snapshot": evo_ledger.stage_a_spend_summary(),
@@ -765,17 +896,34 @@ def run_evolution_campaign(
             (camp_root / f"generation_{gen_idx:02d}.json").write_text(
                 json.dumps(gen_record, indent=2, sort_keys=True) + "\n", encoding="utf-8"
             )
+            if outcome["generation_status"] != "completed":
+                # A generation that did not complete is never built upon by the next one.
+                campaign_status = "incomplete"
+                stop_reason = outcome["detail"].get("reason", "generation_not_completed")
+                log.error(
+                    "generation_not_completed",
+                    generation_id=gen_idx,
+                    run_id=attempt["session_id"],
+                    outcome="failed",
+                    generation_status=outcome["generation_status"],
+                    reason=stop_reason,
+                )
+                break
 
     final_frontier = archive.frontier_summary()
     final_spend = evo_ledger.stage_a_spend_summary()
     summary_doc = {
         "campaign_id": campaign_id,
         "completed_at": datetime.now(UTC).isoformat(),
+        "status": campaign_status,
+        "stop_reason": stop_reason,
+        "generations_requested": generations,
         "dataset": dataset_key,
         "profile": profile_name,
         "routing": routing,
         "elapsed_seconds": round(time.monotonic() - started_wall, 2),
         "generations": generation_logs,
+        "generation_attempts": archive.generation_attempts(),
         "final_frontier": final_frontier,
         "spend": final_spend,
     }
@@ -785,7 +933,12 @@ def run_evolution_campaign(
     return summary_doc
 
 
-def main() -> None:
+def campaign_exit_code(summary: dict[str, Any]) -> int:
+    """0 only when every requested generation completed."""
+    return 0 if summary.get("status") == "completed" else 1
+
+
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--private", type=Path, default=REPO_ROOT / ".qfh-private")
     parser.add_argument("--dataset", choices=sorted(DATASET_SPECS), required=True)
@@ -805,20 +958,24 @@ def main() -> None:
         sublimit_cny=args.sublimit_cny,
         feedback_wait_seconds=args.feedback_wait_seconds,
     )
-    print(
-        json.dumps(
-            {
-                "campaign_id": result["campaign_id"],
-                "dataset": result["dataset"],
-                "generations_completed": len(result["generations"]),
-                "total_candidates": result["final_frontier"]["total_candidates"],
-                "tier_counts": result["final_frontier"]["tier_counts"],
-                "spend": result["spend"],
-            },
-            indent=2,
-        )
-    )
+    print(json.dumps(campaign_report(result), indent=2))
+    return campaign_exit_code(result)
+
+
+def campaign_report(result: dict[str, Any]) -> dict[str, Any]:
+    """The short operator summary printed by the runner and the paired launcher."""
+    return {
+        "campaign_id": result["campaign_id"],
+        "dataset": result["dataset"],
+        "status": result["status"],
+        "stop_reason": result["stop_reason"],
+        "generations_requested": result["generations_requested"],
+        "generations_completed": sum(g.get("status") == "completed" for g in result["generations"]),
+        "total_candidates": result["final_frontier"]["total_candidates"],
+        "tier_counts": result["final_frontier"]["tier_counts"],
+        "spend": result["spend"],
+    }
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

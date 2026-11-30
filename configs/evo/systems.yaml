@@ -26,25 +26,39 @@ guard:
     output_floor_tokens: 256
 
 campaign:
+  # The W0 evaluation quotas (worker, generation and campaign) stay in roles.yaml.
   max_generations: 6
   max_subagents_per_generation: 6
   max_subagents_total: 24
-  # Counts every distinct (expression, expected_sign, horizon_days) W0 evaluation in a campaign.
-  max_w0_evaluations_total: 96
+  # validate_dsl costs no W0 quota, but each call still runs the expression on the W0 panel.
   max_validate_calls_per_worker: 40
   max_validate_calls_per_generation: 160
   max_published_per_generation: 6
   max_published_total: 18
+  # A pending W0 claim whose process is gone, or that is older than this, is closed as
+  # `abandoned` at the next start. It keeps counting toward the quotas.
   stale_pending_w0_seconds: 900.0
+  # A second identical W0 request waits this long for the first one to finish.
+  pending_w0_wait_seconds: 120.0
+  pending_w0_poll_seconds: 0.05
   # Interactive web UI only: how many DSH-created root sessions may claim the orchestrator role
   # in one launch. The SDK runner registers its root session ids explicitly and allows none.
   ui_root_session_claims: 1
 
 evaluator:
   max_manifest_bytes: 262144
+  max_feedback_bytes: 65536
+  # After this many failed attempts in one evaluator process a manifest is left for the
+  # next restart, so one failing manifest cannot spin the daemon.
+  max_evaluation_attempts: 3
   poll_failure_backoff_seconds: 2.0
+  # Daemon mode stops with a non-zero exit after this many failed polls in a row.
+  max_consecutive_poll_failures: 30
 
 launcher:
   evaluator_ready_timeout_seconds: 120.0
   evaluator_stop_timeout_seconds: 10.0
   final_drain_timeout_seconds: 900.0
+  # How long the runner waits for released feedback after a generation publishes.
+  feedback_wait_seconds: 120.0
+  feedback_poll_seconds: 0.05

@@ -15,12 +15,12 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal, TextIO
+from typing import Any, Literal, TextIO, get_args
 from uuid import uuid4
 
 import yaml
 from qfr_core.config import LoggingConfig, canonical_json
-from qfr_core.contracts import LogLine
+from qfr_core.contracts import LogLine, Outcome
 from qfr_core.logging import Redactor
 
 from qfh_evo.datasets import REPO_ROOT
@@ -29,6 +29,7 @@ Zone = Literal["control", "research", "registry", "eval"]
 
 _LINE_FIELDS = frozenset(LogLine.model_fields) - {"ts", "level", "service", "zone", "event"}
 _LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+_OUTCOMES = frozenset(get_args(Outcome))
 
 
 @lru_cache(maxsize=1)
@@ -86,6 +87,10 @@ class EventLog:
                 active = sys.exception()
                 if active is not None:
                     fields.setdefault("error_type", type(active).__name__)
+            outcome = fields.get("outcome")
+            if outcome is not None and outcome not in _OUTCOMES:
+                # Keep the line valid: an outcome outside the shared enum goes to the payload.
+                payload["outcome_detail"] = str(fields.pop("outcome"))
             for key, value in fields.items():
                 if value is None:
                     continue

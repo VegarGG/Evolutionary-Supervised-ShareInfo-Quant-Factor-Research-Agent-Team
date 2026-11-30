@@ -26,8 +26,6 @@ from qfr_core.data.snapshot import ZoneDirs, current_snapshot
 
 from qfh.budget import BudgetRefused, Ledger
 from qfh.workspace import isolated_workspace
-from qfh_evo.archive import ShareInfoArchive
-from qfh_evo.bounded_workbench import BoundedWorkbench
 from qfh_evo.daemon import ResearchDaemonServer, ResearchDaemonState
 from qfh_evo.datasets import DATASET_SPECS, REPO_ROOT
 from qfh_evo.guard import MultiRouteGuardProxy, load_evo_roles_config
@@ -35,12 +33,14 @@ from qfh_evo.protocol_card import build_public_protocol_card
 from qfh_evo.runner import (
     DRY_RUN_RELAY_KEY,
     DshSessionConfig,
+    build_research_state,
     build_stage_a_guard,
     configure_dsh_session,
     install_dsh_plugin,
     open_stage_a_ledger,
     resolve_upstream_credentials,
 )
+from qfh_evo.systems import load_systems_config
 
 WEB_CREDENTIALS_PATCH = REPO_ROOT / "harness/configs/web-credentials.patch.yml"
 
@@ -71,7 +71,6 @@ def prepare_ui_session(
     pub_card = build_public_protocol_card(
         proto_path, REPO_ROOT / "configs/release_policies/default_v1.yaml"
     )
-    protocol_id = str(pub_card["protocol"]["protocol_id"])
 
     evo_ledger = None
     creds: dict[str, str] = {}
@@ -90,30 +89,19 @@ def prepare_ui_session(
     res_snap_path = current_snapshot(zones.research)
 
     camp_root = private_dir / "evo-campaigns" / campaign_id
-    research_dir = camp_root / "research"
-    ipc_dir = camp_root / "ipc"
     dsh_home = camp_root / "dsh-web-home"
     workspace = isolated_workspace(camp_root)
 
-    b_cfg = roles_cfg["stage_a_budget"]
-    bwb = BoundedWorkbench(
-        res_snap_path,
-        pub_card,
-        research_dir / "w0_trials.sqlite3",
-        max_evals_per_worker=int(b_cfg["worker_w0_eval_quota"]),
-        max_evals_per_generation=int(b_cfg["generation_w0_eval_quota"]),
-    )
-    archive = ShareInfoArchive(
-        research_dir / "archive.sqlite3",
-        ipc_dir / "outbox",
-        ipc_dir / "feedback",
-    )
-    daemon_state = ResearchDaemonState(
-        workbench=bwb,
-        archive=archive,
-        protocol_id=protocol_id,
+    # DSH names a new root chat itself, so the daemon lets a configured number of unknown
+    # session ids claim the orchestrator role in this launch. Every other id is refused.
+    daemon_state = build_research_state(
+        research_snapshot_path=res_snap_path,
+        public_card=pub_card,
+        roles_cfg=roles_cfg,
+        camp_root=camp_root,
         dataset_label=dspec["label"],
-    )
+        root_session_claims=load_systems_config().campaign.ui_root_session_claims,
+    ).daemon_state
 
     if dry_run:
         session_cfg = configure_dsh_session(

@@ -185,6 +185,7 @@ def test_daemon_archive_evaluator_e2e_and_w3_zero_leak_invariant(tmp_path: Path)
         protocol_id=full_proto["protocol_id"],
         dataset_label="test_etf",
     )
+    state.register_root_session("orch-1")
 
     def call(op: str, sid: str, args: dict | None = None) -> dict:
         return state.handle(op, sid, args or {})
@@ -680,6 +681,7 @@ def test_evaluator_recovers_unreleased_feedback_after_interruption(
         protocol_id=pub_card["protocol"]["protocol_id"],
         dataset_label="test_etf",
     )
+    state.register_root_session("orch-1")
     wid = state.handle("begin_subagent", "orch-1", {"role": "factor_worker"})["child_id"]
     ev_w0 = state.handle(
         "evaluate_w0_bounded",
@@ -829,6 +831,7 @@ def test_evaluator_standalone_cli_once(tmp_path: Path) -> None:
         protocol_id=pub_card["protocol"]["protocol_id"],
         dataset_label="test_etf",
     )
+    state.register_root_session("orch-1")
     wid = state.handle("begin_subagent", "orch-1", {"role": "factor_worker"})["child_id"]
     assert (
         state.handle(

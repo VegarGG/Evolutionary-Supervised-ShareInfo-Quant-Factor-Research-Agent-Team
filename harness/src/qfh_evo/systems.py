@@ -46,24 +46,30 @@ class CampaignLimits(_Frozen):
     max_generations: int = Field(ge=1)
     max_subagents_per_generation: int = Field(ge=1)
     max_subagents_total: int = Field(ge=1)
-    max_w0_evaluations_total: int = Field(ge=1)
     max_validate_calls_per_worker: int = Field(ge=1)
     max_validate_calls_per_generation: int = Field(ge=1)
     max_published_per_generation: int = Field(ge=1)
     max_published_total: int = Field(ge=1)
     stale_pending_w0_seconds: float = Field(gt=0)
+    pending_w0_wait_seconds: float = Field(ge=0)
+    pending_w0_poll_seconds: float = Field(gt=0)
     ui_root_session_claims: int = Field(ge=0)
 
 
 class EvaluatorSettings(_Frozen):
     max_manifest_bytes: int = Field(gt=0)
+    max_feedback_bytes: int = Field(gt=0)
+    max_evaluation_attempts: int = Field(ge=1)
     poll_failure_backoff_seconds: float = Field(gt=0)
+    max_consecutive_poll_failures: int = Field(ge=1)
 
 
 class LauncherSettings(_Frozen):
     evaluator_ready_timeout_seconds: float = Field(gt=0)
     evaluator_stop_timeout_seconds: float = Field(gt=0)
     final_drain_timeout_seconds: float = Field(gt=0)
+    feedback_wait_seconds: float = Field(ge=0)
+    feedback_poll_seconds: float = Field(gt=0)
 
 
 class SystemsConfig(_Frozen):
