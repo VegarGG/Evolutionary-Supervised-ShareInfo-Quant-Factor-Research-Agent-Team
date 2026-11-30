@@ -18,6 +18,7 @@ import math
 import secrets
 import threading
 import uuid
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -465,6 +466,7 @@ class ResearchDaemonState:
                 parent_ids=tuple(parent_ids),
                 archive_expressions=self.archive.all_expressions(),
                 archive_fingerprints=self.archive.all_fingerprints(),
+                precritic_screen=partial(_precritic_screen, self.workbench),
             )
 
         if op == "submit_candidate":

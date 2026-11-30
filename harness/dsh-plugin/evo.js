@@ -112,7 +112,7 @@ export async function apply(ctx, config) {
 
   register({
     name: 'evaluate_w0_bounded',
-    description: 'Run protocol-locked W0 diagnostics. Distinct expression, sign and horizon tuples consume quota. Returns coarsened signal, fold consistency, execution and parent deltas.',
+    description: 'Run protocol-locked W0 diagnostics. Each distinct expression, sign and horizon tuple consumes quota. precritic_screen.passed is the host’s numerical admission verdict. Submit eligible, non-duplicate hypotheses for independent Critic review.',
     parameters: {
       expression: { type: 'string', required: true, description: 'qfr-dsl/1 formula' },
       expected_sign: { type: 'integer', enum: [1, -1], required: true },

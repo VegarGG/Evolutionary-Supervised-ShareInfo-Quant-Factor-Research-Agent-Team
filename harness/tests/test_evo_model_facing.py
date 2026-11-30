@@ -74,6 +74,8 @@ def test_weak_worker_submission_cannot_reach_critic_or_publication(state):
     args = {"expression": "Rank(EMA(Pct($close,5),5))", "expected_sign": -1, "horizon_days": 5}
     result = state.handle("evaluate_w0_bounded", wid, args)
     assert result["ok"] and "_screening" not in result
+    numerical_screen = result["precritic_screen"]
+    assert numerical_screen["passed"] is False and numerical_screen["failed_bars"]
     result = state.handle(
         "submit_candidate",
         wid,
@@ -88,7 +90,7 @@ def test_weak_worker_submission_cannot_reach_critic_or_publication(state):
         },
     )
     cid = result["candidate_id"]
-    assert result["precritic_screen"]["passed"] is False
+    assert result["precritic_screen"] == numerical_screen
     assert "_screening" not in state.archive.get_candidate(cid)["w0_diagnostics"]
     assert state.handle("begin_subagent", "root", {"role": "critic"})["ok"] is False
     review = dict(
@@ -103,6 +105,38 @@ def test_weak_worker_submission_cannot_reach_critic_or_publication(state):
         state.handle("submit_critic_review", "reviewer", review)
     with pytest.raises(ValueError, match="host W0 screen"):
         state.handle("publish_generation_survivors", "root", {"candidate_ids": [cid]})
+
+
+def test_worker_sees_same_three_of_four_admission_on_eval_cache_and_submission(state, monkeypatch):
+    monkeypatch.setattr(
+        "qfh_evo.bounded_workbench._fold_rankics", lambda *args: [-0.01, 0.03, 0.03, 0.03]
+    )
+    worker = state.handle("begin_subagent", "root", {"role": "factor_worker"})
+    wid = worker["child_id"]
+    args = {"expression": "Rank(EMA(Pct($close,5),5))", "expected_sign": 1, "horizon_days": 5}
+    refused = state.handle("evaluate_w0_bounded", wid, {**args, "expression": "$unknown"})
+    assert not refused["ok"] and "precritic_screen" not in refused
+    fresh = state.handle("evaluate_w0_bounded", wid, args)
+    cached = state.handle("evaluate_w0_bounded", wid, args)
+    assert fresh["stability"]["subperiod_positive_blocks"] == "3/4"
+    assert fresh["stability"]["split_consistent"] is False
+    assert fresh["precritic_screen"] == {"passed": True, "failed_bars": []}
+    assert cached["quota_reused"] and cached["precritic_screen"] == fresh["precritic_screen"]
+    assert "_screening" not in fresh and "_screening" not in cached
+    submitted = state.handle(
+        "submit_candidate",
+        wid,
+        {
+            **args,
+            "variation_op": "explore",
+            "economic_family": "momentum_trend",
+            "hypothesis": "Persistent synthetic drift.",
+            "mechanism": "The fixture plants a signal in the research period.",
+            "falsification": "The held-out direction reverses.",
+        },
+    )
+    assert submitted["precritic_screen"] == fresh["precritic_screen"]
+    assert state.archive.get_candidate(submitted["candidate_id"])["critic_status"] == "pending"
 
 
 def _archive_candidate(archive, family, ranks, sign, fitness, expression):
