@@ -24,8 +24,8 @@ CSI300 subset and `cn_etf_e1` 20-ETF Chinese industry universe, plus
 `RiceQuantEtfConnector` and `IfindEtfConnector`), multi-generation lineage, and
 accounting:
 
-- **Offline checks**: 234 harness tests, 948 repository tests outside the
-  database and deployment suites (77 of them on the ETF and stock-subset
+- **Offline checks**: 238 harness tests, 951 repository tests outside the
+  database and deployment suites (80 of them on the ETF and stock-subset
   builders), and a dual-profile 2-generation native DSH SDK smoke test
   (`evo_offline_smoke.py` covering `glm_hetero` and `deepseek_glm_hybrid` with
   out-of-process `IndependentEvaluator`) pass with zero network access.
@@ -58,9 +58,10 @@ accounting:
   window is retired from future confirmatory claims
   ([decision record](docs/decisions.md#retired-holdout-window-and-frozen-cn_etf_e1)).
 - **Live runs** are refused until the owner records a Stage A authority
-  (providers and sublimit) in the shared ledger. A command line can only
-  tighten that sublimit, and live modes never create a ledger. No paid
-  campaign runs without explicit owner direction.
+  (providers and sublimit) in the shared ledger. A provider-admission record
+  alone never admits one. A command line can only tighten that sublimit, and
+  live modes never create a ledger. No paid campaign runs without explicit
+  owner direction.
 
 Earlier pre-overhaul prose-equivalence trials are archived at tag
 `archive/formula-matrix-paused-2026-11-26` (`harness/archive/`). The

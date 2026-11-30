@@ -722,7 +722,7 @@ def preflight_campaign(
         sublimit_cny=sublimit_cny,
         ledger_override=ledger_override,
         offline=offline,
-    )
+    ).check_admission(profile_models(roles_cfg, profile_name))
     resolve_upstream_credentials(private_dir, roles_cfg, profile_name, offline=offline)
     zones = ZoneDirs.under(private_dir / DATASET_SPECS[dataset_key]["dir"] / "snapshots")
     current_snapshot(zones.research)
@@ -769,6 +769,8 @@ def run_evolution_campaign(
         ledger_override=ledger_override,
         offline=offline,
     )
+    # The owner's controls for every provider of the profile, before a credential is read.
+    evo_ledger.check_admission(profile_models(roles_cfg, profile_name))
     creds = resolve_upstream_credentials(private_dir, roles_cfg, profile_name, offline=offline)
 
     zones = ZoneDirs.under(private_dir / dspec["dir"] / "snapshots")

@@ -56,8 +56,10 @@ QFR specifications. Preserve them and their evidence. Decision log: docs/decisio
      "Post-Stage-A systems hardening"; limits in `configs/evo/systems.yaml`).
      A live Stage A request is admitted only under an append-only owner
      authority record in the shared ledger, which names the providers and the
-     sublimit. `python -m qfh_evo.guard authorize-stage-a` writes one and is an
-     owner action: never run it without the owner's verbatim instruction.
+     sublimit. A provider-admission record alone never admits one, and a later
+     one can only tighten the authority. `python -m qfh_evo.guard
+     authorize-stage-a` writes an authority record and is an owner action:
+     never run it without the owner's verbatim instruction.
      Before this date the Stage A guard did not consult the provider-admission
      records. `--sublimit-cny` can only tighten the recorded sublimit. Live SDK
      and UI modes open the existing `campaign/spend.sqlite3` and never create
@@ -65,7 +67,9 @@ QFR specifications. Preserve them and their evidence. Decision log: docs/decisio
      which supervises the evaluator and stops the campaign when it dies. The
      evaluator's official ledger is bound to its snapshot pair, protocol,
      epoch and `qfr_core` source digest. Re-binding is an explicit owner
-     action (`--accept-binding`).
+     action (`--accept-binding`), and a ledger that predates bindings is left
+     untouched until then. A versioned ETF build needs an independent exchange
+     calendar (`trading_calendar`).
 - **Owner paused prior formula-matrix trials** on November 26 at 21:27 New York.
   The last Flash request settled and both GLM 5.4 formula-matrix arms remain
   unstarted and archived.

@@ -17,7 +17,7 @@ import pytest
 import yaml
 from test_qfh_evo import _make_fixture_world
 
-from qfh.budget import BudgetPolicy, BudgetRefused, Ledger
+from qfh.budget import BudgetPolicy, BudgetRefused, Ledger, ProviderAdmission
 from qfh_evo import runner, ui
 from qfh_evo.guard import (
     load_evo_roles_config,
@@ -290,7 +290,7 @@ def test_live_modes_open_the_existing_ledger_and_never_create_one(tmp_path: Path
     assert live.base.path == private / "campaign" / "spend.sqlite3"
     assert [c["id"] for c in live.base.snapshot()["calls"]] == ["carried"], "history is kept"
     assert live.sublimit_micro_cny == 65_000_000, "--sublimit-cny can not exceed the configured cap"
-    with pytest.raises(BudgetRefused, match="no provider admission or Stage A authority"):
+    with pytest.raises(BudgetRefused, match="no Stage A authority is recorded"):
         live.reserve_request("r1", "evo:c:glm-5.4:s", "glm-5.4", 100, 64)
 
     record_stage_a_authority(
@@ -331,6 +331,60 @@ def test_runner_refuses_a_live_run_without_ledger_before_touching_anything(
 # --------------------------------------------------------------------------------------
 # Web UI entry point
 # --------------------------------------------------------------------------------------
+
+
+def test_live_launch_is_refused_by_the_owner_controls_before_a_credential_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _forbid_credential_reads(monkeypatch)
+
+    def no_plugin_install(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("DSH must not start")
+
+    monkeypatch.setattr(runner, "install_dsh_plugin", no_plugin_install)
+    private = _private_with_dataset(tmp_path)
+    # A ledger file at the canonical location stands for the owner's existing ledger.
+    canonical = Ledger(private / "campaign" / "spend.sqlite3", _policy())
+    request = {"private_dir": private, "dataset_key": "csi300_s1", "campaign_id": "live-closed"}
+
+    def refused(match: str) -> None:
+        for launch in (runner.preflight_campaign, runner.run_evolution_campaign):
+            with pytest.raises(BudgetRefused, match=match):
+                launch(**request)
+        assert not (private / "evo-campaigns").exists()
+
+    # No owner record at all, then a provider admission alone: neither funds Stage A.
+    refused("no Stage A authority is recorded")
+    canonical.set_provider_admission(
+        ProviderAdmission(providers=["glm_coding", "deepseek"], authority=AUTHORITY)
+    )
+    refused("no Stage A authority is recorded")
+
+    # An authority that leaves out a provider of the profile (glm_hetero needs glm_coding).
+    first = record_stage_a_authority(
+        canonical, providers=["deepseek"], sublimit_micro_cny=65_000_000, authority=AUTHORITY
+    )
+    refused("provider disabled by the owner")
+
+    # An unacknowledged unknown Stage A charge.
+    record_stage_a_authority(
+        canonical,
+        providers=["glm_coding"],
+        sublimit_micro_cny=65_000_000,
+        authority=AUTHORITY,
+        expected_revision=first["revision"],
+    )
+    stage_a = open_stage_a_ledger(
+        private_dir=private,
+        roles_cfg=_roles(),
+        campaign_id="earlier",
+        sublimit_cny=None,
+        ledger_override=None,
+        offline=False,
+    )
+    stage_a.reserve_request("lost", "evo:earlier:glm-5.4:s", "glm-5.4", 100, 64)
+    stage_a.mark_unknown_stream("lost", "ReadTimeout")
+    refused("unresolved unknown charge")
 
 
 def test_ui_dry_run_reads_no_credential_and_opens_no_ledger(

@@ -354,7 +354,12 @@ class IndependentEvaluator:
         self.flags_cfg = load_screening_config()["diagnostic_flags"]
 
         self.ledger_path = self.owner_private_dir / "official_trial_ledger.sqlite3"
-        self._init_ledger()
+        # A ledger that predates bindings and holds records stays exactly as it is until the
+        # owner binds it. `accept_binding` then brings its schema up to date in the same
+        # transaction as the binding, so a refused evaluator never changes that file.
+        self._unbound_legacy_records = self._legacy_ledger_records()
+        if not self._unbound_legacy_records:
+            self._init_ledger()
 
     @staticmethod
     def _atomic_write_bytes(path: Path, data: bytes) -> None:
@@ -362,107 +367,135 @@ class IndependentEvaluator:
         # file or the complete new one. Readers of an IPC directory skip dot-names.
         atomic_write_bytes(path, data)
 
+    def _legacy_ledger_records(self) -> int:
+        """Trials in a ledger that predates bindings, counted without writing to the file."""
+        if not self.ledger_path.is_file():
+            return 0
+        with closing(sqlite3.connect(self.ledger_path, timeout=30)) as db:
+            tables = {
+                row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            }
+            if "trial_ledger" not in tables or "ledger_bindings" in tables:
+                return 0
+            return int(db.execute("SELECT COUNT(*) FROM trial_ledger").fetchone()[0])
+
+    def _legacy_refusal(self) -> str:
+        return (
+            f"the official trial ledger holds {self._unbound_legacy_records} records and no "
+            "binding; it predates ledger bindings. The owner can bind it to the active snapshot, "
+            "protocol, epoch and metric code with --accept-binding"
+        )
+
     def _init_ledger(self) -> None:
         with self._db() as db:
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS trial_ledger ("
-                "seq INTEGER PRIMARY KEY AUTOINCREMENT, "
-                "evaluated_at TEXT NOT NULL, "
-                "candidate_id TEXT UNIQUE NOT NULL, "
-                "ast_hash TEXT NOT NULL, "
-                "canonical_expression TEXT NOT NULL, "
-                "protocol_id TEXT NOT NULL DEFAULT '', "
-                "protocol_version TEXT NOT NULL DEFAULT '', "
-                "evaluator_code_version TEXT NOT NULL DEFAULT '', "
-                "tier TEXT NOT NULL, "
-                "reason_codes_json TEXT NOT NULL, "
-                "diagnostic_flags_json TEXT NOT NULL, "
-                "owner_evidence_sha256 TEXT NOT NULL, "
-                "released_report_json TEXT NOT NULL DEFAULT '')"
-            )
-            # Columns added after the first schema. Every row of a ledger written by this
-            # version records what it was measured against; older rows keep the empty default.
-            existing = {r[1] for r in db.execute("PRAGMA table_info(trial_ledger)")}
-            for col in (
-                "protocol_id",
-                "protocol_version",
-                "evaluator_code_version",
-                "released_report_json",
-                "epoch_id",
-                "epoch_sha256",
-                "protocol_sha256",
-                "full_snapshot_id",
-                "research_snapshot_id",
-                "qfr_core_source_sha256",
-                "metric_kernel_version",
-                "manifest_sha256",
-            ):
-                if col not in existing:
-                    db.execute(
-                        f"ALTER TABLE trial_ledger ADD COLUMN {col} TEXT NOT NULL DEFAULT ''"
-                    )
-            # What this ledger is bound to. The latest row is the binding in force.
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS ledger_bindings ("
-                "seq INTEGER PRIMARY KEY AUTOINCREMENT, "
-                "bound_at TEXT NOT NULL, "
-                "origin TEXT NOT NULL CHECK (origin IN ('first_use', 'owner_accepted')), "
-                "note TEXT NOT NULL DEFAULT '', "
-                "binding_sha256 TEXT NOT NULL, "
-                "binding_json TEXT NOT NULL, "
-                "evaluator_code_version TEXT NOT NULL)"
-            )
-            # Outbox entries that failed the manifest contract. They are not official trials:
-            # nothing was measured, so they never enter the trial counts.
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS invalid_manifests ("
-                "seq INTEGER PRIMARY KEY AUTOINCREMENT, "
-                "recorded_at TEXT NOT NULL, "
-                "entry_name TEXT NOT NULL, "
-                "candidate_id TEXT, "
-                f"tier TEXT NOT NULL DEFAULT '{INVALID_MANIFEST_TIER}' "
-                f"CHECK (tier = '{INVALID_MANIFEST_TIER}'), "
-                "rejection TEXT NOT NULL, "
-                "detail TEXT NOT NULL, "
-                "reason_codes_json TEXT NOT NULL, "
-                "manifest_sha256 TEXT NOT NULL, "
-                "manifest_bytes INTEGER NOT NULL, "
-                "quarantine_file TEXT NOT NULL, "
-                "protocol_id TEXT NOT NULL, "
-                "protocol_version TEXT NOT NULL, "
-                "protocol_sha256 TEXT NOT NULL, "
-                "epoch_id TEXT NOT NULL, "
-                "full_snapshot_id TEXT NOT NULL, "
-                "evaluator_code_version TEXT NOT NULL, "
-                "released_report_json TEXT NOT NULL DEFAULT '', "
-                "UNIQUE (entry_name, manifest_sha256))"
-            )
-            # Evaluations that stopped on an unexpected error before a verdict was committed.
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS evaluation_failures ("
-                "seq INTEGER PRIMARY KEY AUTOINCREMENT, "
-                "failed_at TEXT NOT NULL, "
-                "candidate_id TEXT NOT NULL, "
-                "manifest_sha256 TEXT NOT NULL, "
-                "error_type TEXT NOT NULL, "
-                "attempt INTEGER NOT NULL, "
-                "evaluator_code_version TEXT NOT NULL)"
-            )
-            for table in (
-                "trial_ledger",
-                "ledger_bindings",
-                "invalid_manifests",
-                "evaluation_failures",
-            ):
-                for verb in ("UPDATE", "DELETE"):
-                    db.execute(
-                        f"CREATE TRIGGER IF NOT EXISTS {table}_no_{verb.lower()} "
-                        f"BEFORE {verb} ON {table} "
-                        "BEGIN SELECT RAISE(ABORT, 'official trial ledger is append-only'); END"
-                    )
+            self._apply_schema(db)
+
+    @staticmethod
+    def _apply_schema(db: sqlite3.Connection) -> None:
+        """Create the ledger tables, or add what an older ledger lacks. Idempotent.
+
+        These are per-campaign SQLite files that the evaluator creates on first use. It runs
+        inside the caller's transaction, so a refusal there rolls the change back.
+        """
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS trial_ledger ("
+            "seq INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "evaluated_at TEXT NOT NULL, "
+            "candidate_id TEXT UNIQUE NOT NULL, "
+            "ast_hash TEXT NOT NULL, "
+            "canonical_expression TEXT NOT NULL, "
+            "protocol_id TEXT NOT NULL DEFAULT '', "
+            "protocol_version TEXT NOT NULL DEFAULT '', "
+            "evaluator_code_version TEXT NOT NULL DEFAULT '', "
+            "tier TEXT NOT NULL, "
+            "reason_codes_json TEXT NOT NULL, "
+            "diagnostic_flags_json TEXT NOT NULL, "
+            "owner_evidence_sha256 TEXT NOT NULL, "
+            "released_report_json TEXT NOT NULL DEFAULT '')"
+        )
+        # Columns added after the first schema. Every row of a ledger written by this
+        # version records what it was measured against; older rows keep the empty default.
+        existing = {r[1] for r in db.execute("PRAGMA table_info(trial_ledger)")}
+        for col in (
+            "protocol_id",
+            "protocol_version",
+            "evaluator_code_version",
+            "released_report_json",
+            "epoch_id",
+            "epoch_sha256",
+            "protocol_sha256",
+            "full_snapshot_id",
+            "research_snapshot_id",
+            "qfr_core_source_sha256",
+            "metric_kernel_version",
+            "manifest_sha256",
+        ):
+            if col not in existing:
+                db.execute(f"ALTER TABLE trial_ledger ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+        # What this ledger is bound to. The latest row is the binding in force.
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS ledger_bindings ("
+            "seq INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "bound_at TEXT NOT NULL, "
+            "origin TEXT NOT NULL CHECK (origin IN ('first_use', 'owner_accepted')), "
+            "note TEXT NOT NULL DEFAULT '', "
+            "binding_sha256 TEXT NOT NULL, "
+            "binding_json TEXT NOT NULL, "
+            "evaluator_code_version TEXT NOT NULL)"
+        )
+        # Outbox entries that failed the manifest contract. They are not official trials:
+        # nothing was measured, so they never enter the trial counts.
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS invalid_manifests ("
+            "seq INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "recorded_at TEXT NOT NULL, "
+            "entry_name TEXT NOT NULL, "
+            "candidate_id TEXT, "
+            f"tier TEXT NOT NULL DEFAULT '{INVALID_MANIFEST_TIER}' "
+            f"CHECK (tier = '{INVALID_MANIFEST_TIER}'), "
+            "rejection TEXT NOT NULL, "
+            "detail TEXT NOT NULL, "
+            "reason_codes_json TEXT NOT NULL, "
+            "manifest_sha256 TEXT NOT NULL, "
+            "manifest_bytes INTEGER NOT NULL, "
+            "quarantine_file TEXT NOT NULL, "
+            "protocol_id TEXT NOT NULL, "
+            "protocol_version TEXT NOT NULL, "
+            "protocol_sha256 TEXT NOT NULL, "
+            "epoch_id TEXT NOT NULL, "
+            "full_snapshot_id TEXT NOT NULL, "
+            "evaluator_code_version TEXT NOT NULL, "
+            "released_report_json TEXT NOT NULL DEFAULT '', "
+            "UNIQUE (entry_name, manifest_sha256))"
+        )
+        # Evaluations that stopped on an unexpected error before a verdict was committed.
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS evaluation_failures ("
+            "seq INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "failed_at TEXT NOT NULL, "
+            "candidate_id TEXT NOT NULL, "
+            "manifest_sha256 TEXT NOT NULL, "
+            "error_type TEXT NOT NULL, "
+            "attempt INTEGER NOT NULL, "
+            "evaluator_code_version TEXT NOT NULL)"
+        )
+        for table in (
+            "trial_ledger",
+            "ledger_bindings",
+            "invalid_manifests",
+            "evaluation_failures",
+        ):
+            for verb in ("UPDATE", "DELETE"):
+                db.execute(
+                    f"CREATE TRIGGER IF NOT EXISTS {table}_no_{verb.lower()} "
+                    f"BEFORE {verb} ON {table} "
+                    "BEGIN SELECT RAISE(ABORT, 'official trial ledger is append-only'); END"
+                )
 
     @contextmanager
-    def _db(self):
+    def _db(self, *, binding_legacy: bool = False):
+        if self._unbound_legacy_records and not binding_legacy:
+            raise LedgerBindingError(self._legacy_refusal())
         conn = sqlite3.connect(self.ledger_path, timeout=30)
         conn.row_factory = sqlite3.Row
         try:
@@ -556,9 +589,11 @@ class IndependentEvaluator:
         """Refuse to continue a ledger bound to something else, or a used ledger bound to nothing.
 
         Called with the lock held, before any new outbox entry is touched, so a refused
-        evaluator changes neither the ledger nor the outbox. A ledger is bound at its first
-        use. While it holds no record, nothing was measured under its binding, so a different
-        active configuration simply replaces that binding (the earlier row stays on file).
+        evaluator changes neither the ledger nor the outbox. That includes the schema: a
+        ledger that predates bindings and holds records is refused before it is opened for
+        writing. A ledger is bound at its first use. While it holds no record, nothing was
+        measured under its binding, so a different active configuration simply replaces that
+        binding (the earlier row stays on file).
         """
         active = self._binding()
         replaced: list[str] = []
@@ -610,7 +645,10 @@ class IndependentEvaluator:
         if len(note) < 10:
             raise ValueError("--accept-binding needs the owner's reason (at least 10 characters)")
         active = self._binding()
-        with self._db() as db:
+        with self._db(binding_legacy=True) as db:
+            if self._unbound_legacy_records:
+                # One transaction with the binding: a refusal below rolls the upgrade back.
+                self._apply_schema(db)
             row = db.execute(
                 "SELECT binding_json FROM ledger_bindings ORDER BY seq DESC LIMIT 1"
             ).fetchone()
@@ -647,6 +685,7 @@ class IndependentEvaluator:
                             "or full snapshot; this ledger cannot be bound to the active ones"
                         )
             record = self._insert_binding(db, "owner_accepted", note)
+        self._unbound_legacy_records = 0
         self._log.warning(
             "ledger_binding_accepted",
             outcome="ok",

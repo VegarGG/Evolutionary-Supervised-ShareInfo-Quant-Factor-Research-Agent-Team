@@ -853,24 +853,31 @@ def test_reserve_request_enforces_provider_admission_and_stage_a_authority(tmp_p
 
     # A synthetic ledger without any control record is unrestricted; a live one is closed.
     _reserve(ledger, "free")
-    with pytest.raises(BudgetRefused, match="no provider admission or Stage A authority"):
+    with pytest.raises(BudgetRefused, match="no Stage A authority is recorded"):
         _reserve(live_like, "live-0")
 
+    # A provider-admission record alone never funds a live Stage A request, because it names
+    # no Stage A sublimit. The synthetic ledger follows it.
     admitted = ledger.base.set_provider_admission(
         ProviderAdmission(providers=["glm_coding"], authority=AUTHORITY)
     )
-    _reserve(live_like, "glm-1")
+    for model in ("glm-5.4", "deepseek-flash"):
+        with pytest.raises(BudgetRefused, match="no Stage A authority is recorded"):
+            _reserve(live_like, f"live-{model}", model)
+    _reserve(ledger, "glm-1")
     with pytest.raises(BudgetRefused, match="provider disabled by the owner"):
-        _reserve(live_like, "ds-1", "deepseek-flash")
+        _reserve(ledger, "ds-1", "deepseek-flash")
 
     paused = ledger.base.set_provider_admission(
         ProviderAdmission(providers=[], authority="safely paused and gracefully quit all services"),
         expected_revision=admitted["revision"],
     )
-    for candidate in (ledger, live_like):
-        with pytest.raises(BudgetRefused, match="provider disabled by the owner"):
-            _reserve(candidate, "paused")
+    with pytest.raises(BudgetRefused, match="provider disabled by the owner"):
+        _reserve(ledger, "paused")
+    with pytest.raises(BudgetRefused, match="no Stage A authority is recorded"):
+        _reserve(live_like, "paused-live")
 
+    # The owner's authority, recorded with that pause in force, supersedes it.
     authority = record_stage_a_authority(
         ledger.base,
         providers=["glm_coding", "deepseek"],
@@ -885,17 +892,96 @@ def test_reserve_request_enforces_provider_admission_and_stage_a_authority(tmp_p
     assert detail["provider_admission_revision"] == paused["revision"]
     assert detail["provider"] == "deepseek"
 
-    # A later pause wins again until the owner appends a new authority record.
-    ledger.base.set_provider_admission(
-        ProviderAdmission(providers=[], authority="second pause recorded by the owner"),
+    # A later provider record can only tighten. A switch to GLM alone closes DeepSeek.
+    glm_only = ledger.base.set_provider_admission(
+        ProviderAdmission(providers=["glm_coding"], authority="switch Stage A testing to GLM only"),
         expected_revision=paused["revision"],
     )
-    with pytest.raises(BudgetRefused, match="provider admission"):
+    _reserve(live_like, "glm-3")
+    with pytest.raises(BudgetRefused, match=f"provider admission {glm_only['revision']}"):
+        _reserve(live_like, "ds-3", "deepseek-flash")
+
+    # A later pause closes everything until the owner appends a new authority record.
+    second_pause = ledger.base.set_provider_admission(
+        ProviderAdmission(providers=[], authority="second pause recorded by the owner"),
+        expected_revision=glm_only["revision"],
+    )
+    with pytest.raises(BudgetRefused, match=f"provider admission {second_pause['revision']}"):
         _reserve(live_like, "after-second-pause")
+    record_stage_a_authority(
+        ledger.base,
+        providers=["glm_coding"],
+        sublimit_micro_cny=65_000_000,
+        authority=AUTHORITY + " (resumed)",
+        expected_revision=authority["revision"],
+    )
+    _reserve(live_like, "glm-4")
 
     # The base path still reads provider admissions only, never the Stage A record.
     assert Ledger.provider_admission(sqlite3.connect(ledger.base.path))["providers"] == []
-    assert ledger.base.snapshot()["stage_a_authority"]["revision"] == authority["revision"]
+    assert ledger.base.snapshot()["stage_a_authority"]["providers"] == ["glm_coding"]
+
+
+def test_a_later_provider_admission_never_widens_the_stage_a_authority(tmp_path: Path) -> None:
+    roles = _roles(max_concurrency=10)
+    ledger = _stage_a(tmp_path, roles)
+    live_like = StageASpendLedger(
+        ledger.base, roles, "guard-unit", settings=_settings(), require_recorded_authority=True
+    )
+    authority = record_stage_a_authority(
+        ledger.base, providers=["glm_coding"], sublimit_micro_cny=40_000_000, authority=AUTHORITY
+    )
+    wider = ledger.base.set_provider_admission(
+        ProviderAdmission(
+            providers=["glm_coding", "deepseek"], authority="both providers for another package"
+        )
+    )
+    assert wider["revision"] > authority["revision"]
+
+    for name, candidate in (("synthetic", ledger), ("live", live_like)):
+        _reserve(candidate, f"glm-{name}")
+        with pytest.raises(BudgetRefused, match=f"Stage A authority {authority['revision']}"):
+            _reserve(candidate, f"ds-{name}", "deepseek-flash")
+    assert live_like.sublimit_micro_cny == 40_000_000, "the recorded sublimit still binds"
+
+
+def test_check_admission_applies_the_owner_controls_without_reserving(tmp_path: Path) -> None:
+    roles = _roles(max_concurrency=10)
+    ledger = _stage_a(tmp_path, roles)
+    live_like = StageASpendLedger(
+        ledger.base, roles, "guard-unit", settings=_settings(), require_recorded_authority=True
+    )
+    profile = ["glm-5.4", "deepseek-flash"]
+
+    ledger.check_admission(profile)  # a synthetic ledger without control records
+    with pytest.raises(BudgetRefused, match="no Stage A authority is recorded"):
+        live_like.check_admission(profile)
+    with pytest.raises(BudgetRefused, match="unauthorized model"):
+        ledger.check_admission(["not-a-model"])
+
+    first = record_stage_a_authority(
+        ledger.base, providers=["glm_coding"], sublimit_micro_cny=65_000_000, authority=AUTHORITY
+    )
+    live_like.check_admission(["glm-5.4"])
+    with pytest.raises(BudgetRefused, match="provider disabled by the owner"):
+        live_like.check_admission(profile)
+    assert _calls(ledger) == [], "the check reserves nothing"
+
+    # An unknown charge closes the launch until the owner acknowledges that exact call.
+    _reserve(live_like, "lost")
+    live_like.mark_unknown_stream("lost", "ReadTimeout")
+    with pytest.raises(BudgetRefused, match="unresolved unknown charge"):
+        live_like.check_admission(["glm-5.4"])
+    record_stage_a_authority(
+        ledger.base,
+        providers=["glm_coding"],
+        sublimit_micro_cny=65_000_000,
+        authority=AUTHORITY,
+        acknowledged_call_ids=["lost"],
+        expected_revision=first["revision"],
+    )
+    live_like.check_admission(["glm-5.4"])
+    assert [c["id"] for c in _calls(ledger)] == ["lost"]
 
 
 def test_stage_a_authority_record_is_append_only_idempotent_and_revision_checked(

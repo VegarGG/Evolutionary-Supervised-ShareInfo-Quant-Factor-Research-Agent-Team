@@ -32,10 +32,12 @@ planted-signal checks. The native offline smoke builds its own disposable panel.
 The [systems hardening record](../docs/decisions.md#2026-11-30--post-stage-a-systems-hardening)
 gives the reasons. The limits are in `configs/evo/systems.yaml`.
 
-**Spend authority.** A live request is admitted only under an owner record in the shared
-ledger. The newest provider-admission record in `.qfh-private/campaign/spend.sqlite3` admits
-no provider, and one Stage A call has an unknown charge, so every live run is refused until
-the owner records a Stage A authority that names the providers and acknowledges that call:
+**Spend authority.** A live request is admitted only under a Stage A authority record in the
+shared ledger. A provider-admission record alone never admits one, and a later one can only
+tighten the authority. `.qfh-private/campaign/spend.sqlite3` holds no authority record, and
+one Stage A call has an unknown charge. So a live campaign is refused at launch, and the web
+UI's guard refuses every model request, until the owner records a Stage A authority that
+names the providers and acknowledges that call:
 
 ```sh
 just harness-evo-spend status --ledger .qfh-private/campaign/spend.sqlite3
@@ -56,7 +58,8 @@ entry that fails the manifest contract is recorded, answered with `invalid_manif
 moved to `eval_owner_private/quarantine/`. The official ledger is bound to its snapshot pair,
 protocol, epoch and `qfr_core` source digest. An evaluator with another binding refuses to
 continue it. A campaign folder from before this date holds trials without a binding, so
-resuming one needs `--accept-binding`. The daemon's log is `eval_owner_private/evaluator.log`.
+resuming one needs `--accept-binding`. Until then the evaluator leaves that ledger file
+exactly as it is. The daemon's log is `eval_owner_private/evaluator.log`.
 
 **Campaigns.** A generation that ended incomplete or failed is retried under a new session
 id when the same campaign id is launched again. The summary in `CAMPAIGN_SUMMARY.json` lists
@@ -65,8 +68,10 @@ key in `dsh-home/.credentials.yaml`. New launches write only the guard's loopbac
 
 **Dataset builds.** A build needs bars from `W0.start` to `W3.end` for every symbol.
 `max_missing_sessions_per_symbol` is the explicit allowance for gaps. It defaults to zero and
-is recorded with the gaps in the full snapshot's manifest. `csi300_s1` and `cn_etf_e1` are
-frozen, and their builders refuse those ids.
+is recorded with the gaps in the full snapshot's manifest. A versioned ETF build also needs
+`trading_calendar`, an exchange calendar pinned independently of the bars, such as the
+calendar of the pinned Qlib archive. A session without a bar from any fund then stops the
+build. `csi300_s1` and `cn_etf_e1` are frozen, and their builders refuse those ids.
 
 Historical prototype logs below reference archived scripts (`start_research_ui.py`, etc.) preserved under `harness/archive/scripts/`.
 

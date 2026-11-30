@@ -67,8 +67,8 @@ class StageAAuthority(BaseModel):
     The newest record is the complete current statement: the providers Stage A may use,
     the Stage A sublimit, and the exact call ids whose unknown charge or reservation
     overrun the owner has seen and accepts as retained exposure. A provider-admission
-    record written later (for example a pause) takes precedence again until the owner
-    appends a new authority record.
+    record written later (a pause or a switch) can only tighten it: a provider must then
+    be allowed by both records, until the owner appends a new authority record.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)

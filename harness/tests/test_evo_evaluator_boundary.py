@@ -867,32 +867,80 @@ def _legacy_ledger(path: Path, world: SimpleNamespace, *, protocol_id: str | Non
 
 
 def test_ledger_that_predates_bindings_is_refused_until_the_owner_binds_it(tmp_path, world) -> None:
-    _legacy_ledger(tmp_path / "eval_owner_private/official_trial_ledger.sqlite3", world)
+    ledger_file = tmp_path / "eval_owner_private/official_trial_ledger.sqlite3"
+    _legacy_ledger(ledger_file, world)
+    before = ledger_file.read_bytes()
     ev = _evaluator(world, tmp_path)
-    # Opening it migrates the schema and keeps the old row exactly as it was.
+    entry = write_manifest(ev, outbox_manifest(ev, world.research.snapshot_id, "cand_0002"))
+
+    # Neither opening the ledger nor a refused poll, daemon start or owner unlock changes it.
+    with pytest.raises(LedgerBindingError, match="holds 1 records and no binding"):
+        ev.poll_once()
+    with pytest.raises(LedgerBindingError, match="predates ledger bindings"):
+        ev.require_binding()
+    unlock = ev.owner_private_dir / "owner_unlocks" / "unlock.json"
+    unlock.parent.mkdir()
+    unlock.write_text(json.dumps({"action": "unlock_holdout"}), encoding="utf-8")
+    with pytest.raises(LedgerBindingError, match="predates ledger bindings"):
+        ev.evaluate_owner_holdout(unlock)
+    assert entry.is_file() and "cand_0002.json" not in _feedback(ev)
+    assert ledger_file.read_bytes() == before
+    assert [name for name in _names(ledger_file.parent) if "journal" in name] == []
+
+    # The owner's binding brings the schema up to date in the same transaction, and keeps
+    # the old row exactly as it was.
+    accepted = ev.accept_binding("Stage A ledger reviewed; bind it to the frozen snapshot.")
+    assert accepted["status"] == "accepted"
     columns = {row[1] for row in _ledger(ev, "PRAGMA table_info(trial_ledger)")}
     assert {"epoch_id", "protocol_sha256", "full_snapshot_id", "manifest_sha256"} <= columns
     assert _ledger(
         ev, "SELECT candidate_id, protocol_sha256, full_snapshot_id FROM trial_ledger"
     ) == [("cand_0001", "", "")]
-    entry = write_manifest(ev, outbox_manifest(ev, world.research.snapshot_id, "cand_0002"))
-    with pytest.raises(LedgerBindingError, match="holds 1 records and no binding"):
-        ev.poll_once()
-    assert entry.is_file() and "cand_0002.json" not in _feedback(ev)
-
-    accepted = ev.accept_binding("Stage A ledger reviewed; bind it to the frozen snapshot.")
-    assert accepted["status"] == "accepted"
+    assert _ledger(ev, "SELECT origin FROM ledger_bindings") == [("owner_accepted",)]
     assert ev.require_binding()["full_snapshot_id"] == world.full.snapshot_id
 
-    # A legacy ledger recorded under another protocol cannot be adopted.
+    # The bound ledger works for this evaluator and for the next one that opens it.
+    ev.poll_once()
+    assert "cand_0002.json" in _feedback(ev)
+    reopened = _evaluator(world, tmp_path)
+    assert reopened.require_binding()["full_snapshot_id"] == world.full.snapshot_id
+    assert _ledger(reopened, "SELECT candidate_id FROM trial_ledger ORDER BY seq") == [
+        ("cand_0001",),
+        ("cand_0002",),
+    ]
+
+    # A legacy ledger recorded under another protocol cannot be adopted, and the refused
+    # attempt rolls its schema upgrade back.
     foreign = tmp_path / "foreign"
-    _legacy_ledger(
-        foreign / "eval_owner_private/official_trial_ledger.sqlite3", world, protocol_id="other_v1"
-    )
+    foreign_file = foreign / "eval_owner_private/official_trial_ledger.sqlite3"
+    _legacy_ledger(foreign_file, world, protocol_id="other_v1")
+    untouched = foreign_file.read_bytes()
     with pytest.raises(
         LedgerBindingError, match="recorded under another protocol or full snapshot"
     ):
         _evaluator(world, foreign).accept_binding("Stage A ledger reviewed; bind it anyway.")
+    assert foreign_file.read_bytes() == untouched
+    tables = ledger_rows(foreign_file, "SELECT name FROM sqlite_master WHERE type='table'")
+    assert ("ledger_bindings",) not in tables
+
+
+def test_empty_ledger_that_predates_bindings_is_upgraded_and_bound_at_first_use(
+    tmp_path, world
+) -> None:
+    ledger_file = tmp_path / "eval_owner_private/official_trial_ledger.sqlite3"
+    _legacy_ledger(ledger_file, world)
+    conn = sqlite3.connect(ledger_file)
+    try:
+        conn.execute("DELETE FROM trial_ledger")
+        conn.commit()
+    finally:
+        conn.close()
+
+    ev = _evaluator(world, tmp_path)
+    write_manifest(ev, outbox_manifest(ev, world.research.snapshot_id, "cand_0001"))
+    ev.poll_once()
+    assert _ledger(ev, "SELECT origin FROM ledger_bindings") == [("first_use",)]
+    assert _ledger(ev, "SELECT candidate_id FROM trial_ledger") == [("cand_0001",)]
 
 
 def test_official_ledger_tables_are_append_only(tmp_path, world, monkeypatch) -> None:

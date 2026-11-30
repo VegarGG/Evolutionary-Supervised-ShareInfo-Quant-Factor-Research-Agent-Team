@@ -1256,13 +1256,19 @@ while all 699 Stage A calls were dispatched, and the amendment from 50 to 65 CNY
 existed only in `configs/evo/roles.yaml`. The owner authorized those runs. The
 ledger could neither show that authority nor enforce it.
 
-- A Stage A request is admitted only for a provider that the newest
-  provider-admission record allows, or that a newer Stage A authority record
-  allows. An authority record names the providers, the sublimit, the owner's
-  instruction verbatim and the call ids the owner acknowledges. Each record is a
-  new revision in the ledger's `config` table. Earlier revisions stay, and a
-  provider-admission record written later, such as a pause, takes precedence
-  again.
+- A live Stage A request is admitted only under a Stage A authority record, and
+  only for a provider that the record names. An authority record names the
+  providers, the sublimit, the owner's instruction verbatim and the call ids the
+  owner acknowledges. Each record is a new revision in the ledger's `config`
+  table, and earlier revisions stay.
+- A provider-admission record alone never funds Stage A, because it carries no
+  Stage A sublimit. One written after the authority, such as a pause or a
+  switch, can only tighten: the provider must then be allowed by both records.
+  One written before it is superseded, because the owner recorded the authority
+  with that restriction in force.
+- The paired launcher and the runner read the same controls before they read a
+  credential or create a campaign folder, so a launch that the ledger would
+  refuse stops at once.
 - An unresolved `unknown` charge, or a call whose charge exceeded its
   reservation, blocks further Stage A dispatch until an authority record
   acknowledges that call by its id. There is no blanket acknowledgement.
@@ -1358,7 +1364,14 @@ use. An evaluator with a different binding refuses to continue the ledger.
   folder.
 - A ledger with records and no binding predates this change and is refused
   until the owner binds it the same way. The Stage A campaign ledgers that
-  hold trials are in that state.
+  hold trials are in that state. A refused evaluator leaves such a ledger byte
+  for byte as it was. Its schema is brought up to date only inside the
+  transaction that records the owner's binding, and that transaction rolls back
+  when the binding is refused.
+- The official ledger is a per-campaign SQLite file that the evaluator creates
+  at first use and upgrades in code, as it did before this entry. Alembic
+  governs the four Postgres schemas under `infra/migrations` and has no
+  environment for these files.
 - Without a pinned research snapshot id, a manifest's research snapshot must sit
   in the research zone beside the full snapshot and name it as its parent. When
   neither source exists the evaluator refuses to start.
@@ -1417,10 +1430,16 @@ one separately. The runner alone is `just harness-evo-research-only`.
   missing, because the vendors record no suspension state. For a stock, a
   session outside its first and last traded bar is missing, and a session inside
   that span without a close is a suspension that the archive recorded. The
-  stock calendar comes from the archive. The ETF bundle carries no exchange
-  calendar, so the ETF calendar is the union of the bundle's bar dates, and a
-  session that every fund lacks is not detected. A check against an exchange
-  calendar is left open.
+  stock calendar comes from the archive.
+- The ETF bundle carries no exchange calendar, so an ETF build takes one as
+  `trading_calendar`, pinned independently of the bars, for example the
+  calendar of the pinned Qlib archive. A versioned ETF build needs it. With it,
+  a bar on a date that is not a session stops the build, and so does a session
+  without a bar from any fund, whatever the allowance, because the snapshot
+  calendar is built from the bars and would omit that session. An unversioned
+  build without a calendar takes its sessions from the bar dates and cannot see
+  a session that every fund lacks. The manifest records which of the two was
+  used.
 - `max_missing_sessions_per_symbol` is the explicit allowance and defaults to
   zero, so a build with any gap stops until the operator accepts it. Accepted
   gaps are written to the full snapshot's manifest only.
@@ -1446,10 +1465,28 @@ one separately. The runner alone is `just harness-evo-research-only`.
   documentation. The total-return adjustment arithmetic is unchanged by this
   entry.
 
+### Changes after the automated review of pull request #23
+
+The Codex review of the pull request raised three findings on 30 November. Each
+was checked against the code before anything changed.
+
+- Spend authority. A provider-admission record that named the provider admitted
+  a live request under the configured sublimit alone, and a later, wider
+  provider record replaced the authority's provider list. Both are closed: the
+  authority record is required, and a later provider record can only tighten.
+  The launch-time check of the same controls was added with it.
+- Official ledger schema. The request to move the ledger schema into Alembic
+  does not apply to per-campaign SQLite files. Its valid part was that opening
+  an older ledger upgraded its schema before the binding check refused it. An
+  older ledger that holds records is now left untouched until the owner binds
+  it.
+- ETF trading calendar. The limit that the first version of this entry left
+  open is closed for versioned builds by the independent `trading_calendar`.
+
 ### Checks
 
-Offline only: 234 harness tests, 77 dataset builder tests,
-948 repository tests outside the database and deployment suites, the
+Offline only: 238 harness tests, 80 dataset builder tests,
+951 repository tests outside the database and deployment suites, the
 dual-profile native smoke, ruff, mypy, the import contracts and the license
 check. The smoke now asserts that no publication is left pending and that every
 published candidate holds a terminal official tier. The `just` targets were not

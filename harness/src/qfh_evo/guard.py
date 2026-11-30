@@ -153,28 +153,69 @@ class StageASpendLedger:
         ).fetchall()
         return [row[0] for row in rows if row[0] not in acknowledged]
 
-    def _admit_provider(self, db, provider: str) -> tuple[dict | None, dict | None]:
-        admission = Ledger.provider_admission(db)
+    def _recorded_authority(self, db) -> dict | None:
+        """The newest Stage A authority record. Live modes refuse to go on without one."""
         authority = Ledger.stage_a_authority(db)
-        authority_current = authority is not None and (
-            admission is None or authority["revision"] > admission["revision"]
-        )
-        if authority_current:
-            assert authority is not None
-            allowed, source = authority["providers"], f"Stage A authority {authority['revision']}"
-        elif admission is not None:
-            allowed, source = admission["providers"], f"provider admission {admission['revision']}"
-        elif self.require_recorded_authority:
+        if authority is None and self.require_recorded_authority:
             raise BudgetRefused(
-                "no provider admission or Stage A authority is recorded in the campaign ledger"
+                "no Stage A authority is recorded in the campaign ledger; the owner records one "
+                "with `python -m qfh_evo.guard authorize-stage-a`"
             )
-        else:
-            return admission, authority
-        if provider not in allowed:
-            raise BudgetRefused(
-                f"provider disabled by the owner's campaign instruction ({provider}; {source})"
-            )
+        return authority
+
+    def _admit_provider(self, db, provider: str) -> tuple[dict | None, dict | None]:
+        """The owner's controls for one provider, read inside the caller's transaction.
+
+        A Stage A authority record names the providers Stage A may use, and live modes need
+        one: a provider-admission record alone never funds Stage A, because it carries no
+        Stage A sublimit. A provider-admission record written after the authority (a pause or
+        a switch) can only tighten, so the provider must then be allowed by both records. One
+        written before it is superseded, because the owner recorded the authority with that
+        restriction in force. The offline mode does not require an authority. Without one,
+        the newest provider-admission record governs alone, and a ledger without any control
+        record is unrestricted.
+        """
+        admission = Ledger.provider_admission(db)
+        authority = self._recorded_authority(db)
+        controls: list[tuple[list[str], str]] = []
+        if authority is not None:
+            controls.append((authority["providers"], f"Stage A authority {authority['revision']}"))
+        if admission is not None and (
+            authority is None or admission["revision"] > authority["revision"]
+        ):
+            controls.append((admission["providers"], f"provider admission {admission['revision']}"))
+        for allowed, source in controls:
+            if provider not in allowed:
+                raise BudgetRefused(
+                    f"provider disabled by the owner's campaign instruction ({provider}; {source})"
+                )
         return admission, authority
+
+    def check_admission(self, models: Iterable[str]) -> None:
+        """Raise BudgetRefused now if a request for one of these models could not be admitted.
+
+        The same owner controls as `reserve_request`, read in one transaction and without
+        reserving anything, so a launch that the ledger would refuse stops before any process
+        starts. Limits that depend on the request itself (sublimit, total, concurrency) are
+        still decided per request.
+        """
+        with self.base.transaction() as db:
+            authority = self._recorded_authority(db)
+            for model in sorted(set(models)):
+                if model not in self.models:
+                    raise BudgetRefused(f"unauthorized model: {model}")
+                _, authority = self._admit_provider(db, str(self.models[model]["provider"]))
+            blocking = self._blocking_calls(db, authority)
+            if blocking:
+                raise BudgetRefused(self._blocking_refusal(blocking))
+
+    @staticmethod
+    def _blocking_refusal(blocking: list[str]) -> str:
+        return (
+            "Stage A has an unresolved unknown charge or reservation overrun "
+            f"({', '.join(blocking[:4])}); the owner must acknowledge it in a "
+            "Stage A authority record before dispatch continues"
+        )
 
     def reservation_for(
         self, model: str, raw_bytes_len: int, requested_max_tokens: int
@@ -297,11 +338,7 @@ class StageASpendLedger:
             admission, authority = self._admit_provider(db, str(spec["provider"]))
             blocking = self._blocking_calls(db, authority)
             if blocking:
-                raise BudgetRefused(
-                    "Stage A has an unresolved unknown charge or reservation overrun "
-                    f"({', '.join(blocking[:4])}); the owner must acknowledge it in a "
-                    "Stage A authority record before dispatch continues"
-                )
+                raise BudgetRefused(self._blocking_refusal(blocking))
             pending = db.execute(
                 "SELECT COALESCE(SUM(state='pending'), 0) FROM calls WHERE step LIKE 'evo:%'"
             ).fetchone()[0]

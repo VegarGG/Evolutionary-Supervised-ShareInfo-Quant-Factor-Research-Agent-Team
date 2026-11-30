@@ -21,6 +21,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -952,6 +953,7 @@ def build_cn_etf_snapshots(
     catalog: pl.DataFrame | None = None,
     universe_rule: EtfUniverseRule | None = None,
     actions: ActionLedger | None = None,
+    trading_calendar: Sequence[date] | None = None,
     max_missing_sessions_per_symbol: int = 0,
     logger: JsonLogger | None = None,
 ) -> BuildResult:
@@ -965,7 +967,15 @@ def build_cn_etf_snapshots(
     effective catalog interval. `max_missing_sessions_per_symbol` is the explicit allowance
     for sessions without one; the allowance and the gaps it admits are written into the full
     snapshot manifest. An existing snapshot pair is reused only for the same bundle content,
-    warm-up, universe, epoch and allowance.
+    warm-up, universe, epoch, allowance and calendar source.
+
+    `trading_calendar` is the exchange calendar, pinned independently of the bars: ascending
+    session dates from the first warm-up bar to W3.end, for example `QlibDirectory.calendar()`
+    of the pinned archive. A versioned build needs it. With it, a bar on a date that is not a
+    session stops the build, and so does a session without a bar from any fund, whatever the
+    allowance, because the snapshot calendar would silently omit that session. Without it the
+    sessions are the dates that occur in the bars, so a session that every fund lacks cannot
+    be seen; the manifest records which of the two was used.
     """
     start = epoch.W0.start - timedelta(days=warmup_calendar_days)
     end = epoch.W3.end
@@ -988,6 +998,22 @@ def build_cn_etf_snapshots(
             work_dir = work_dir / dataset_id
     if (catalog is None) != (universe_rule is None):
         raise EtfIngestError("an ETF catalog and universe rule must be supplied together")
+    exchange_sessions: list[date] | None = None
+    if trading_calendar is not None:
+        exchange_sessions = list(trading_calendar)
+        if (
+            not exchange_sessions
+            or any(type(day) is not date for day in exchange_sessions)
+            or any(a >= b for a, b in pairwise(exchange_sessions))
+        ):
+            raise EtfIngestError("the trading calendar must be strictly ascending dates")
+        if exchange_sessions[0] > epoch.W0.start or exchange_sessions[-1] < end:
+            raise EtfIngestError(
+                f"the trading calendar does not span {epoch.W0.start.isoformat()} to "
+                f"{end.isoformat()}"
+            )
+    elif dataset_id is not None:
+        raise EtfIngestError("versioned ETF builds require an independent trading calendar")
     zones = ZoneDirs.under(work_dir / "snapshots")
     cache_dir = work_dir / "etf-raw-cache"
     target_symbols = sorted(symbols or [code for code, _ in DEFAULT_INDUSTRY_ETFS])
@@ -1093,13 +1119,51 @@ def build_cn_etf_snapshots(
     covered: dict[str, set[date]] = {sym: set() for sym in target_symbols}
     for sym, day in observations.select(INSTRUMENT, DATE).iter_rows():
         covered[sym].add(day)
+    bar_days: list[date] = observations.get_column(DATE).unique().sort().to_list()
+    calendar_record: dict[str, JsonValue]
+    if exchange_sessions is None:
+        # The sessions are the dates that occur in the bars. A session that every fund lacks
+        # is invisible to this check, and the manifest says so.
+        sessions = bar_days
+        calendar_record = {"source": "bundle_dates"}
+    else:
+        if exchange_sessions[0] > bar_days[0]:
+            raise EtfIngestError(
+                f"the trading calendar starts on {exchange_sessions[0].isoformat()}, after the "
+                f"first bar on {bar_days[0].isoformat()}; it must cover the warm-up bars too"
+            )
+        known = set(exchange_sessions)
+        stray = [day for day in bar_days if day not in known]
+        if stray:
+            raise EtfIngestError(
+                f"ETF bars exist on {len(stray)} dates that are not trading sessions "
+                f"({stray[0].isoformat()}..{stray[-1].isoformat()})"
+            )
+        # The snapshot calendar is built from the bars, so a session without any bar inside
+        # the snapshot's span would vanish from it. No allowance admits that.
+        empty = sorted(
+            {day for day in exchange_sessions if bar_days[0] <= day <= end}.difference(bar_days)
+        )
+        if empty:
+            raise EtfIngestError(
+                f"no fund has a bar on {len(empty)} trading sessions "
+                f"({empty[0].isoformat()}..{empty[-1].isoformat()}); the snapshot calendar "
+                "would omit them"
+            )
+        sessions = exchange_sessions
+        in_window = [day.isoformat() for day in sessions if window[0] <= day <= window[1]]
+        calendar_record = {
+            "source": "independent",
+            "sessions_sha256": hashlib.sha256("\n".join(in_window).encode()).hexdigest(),
+        }
     coverage = calendar_coverage(
-        observations.get_column(DATE).unique().sort().to_list(),
+        sessions,
         required,
         covered,
         window=window,
         max_missing_sessions_per_symbol=max_missing_sessions_per_symbol,
     )
+    coverage = replace(coverage, summary={**coverage.summary, "calendar": calendar_record})
     if coverage.violations:
         raise EtfIngestError(coverage_error(coverage, window))
     if actions is not None:

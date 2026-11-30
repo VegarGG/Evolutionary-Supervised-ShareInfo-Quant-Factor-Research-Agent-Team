@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import logging
+import re
 import tarfile
 from collections.abc import Callable
 from datetime import date, timedelta
@@ -240,7 +242,11 @@ def test_versioned_etf_universe_requires_dated_catalog_and_prior_liquidity(tmp_p
     with pytest.raises(EtfIngestError, match="frozen"):
         build_cn_etf_snapshots(tmp_path / "cn_etf_e1", epoch)
     build_args = dict(
-        dataset_id="cn_etf_e2", catalog=catalog, universe_rule=rule, warmup_calendar_days=50
+        dataset_id="cn_etf_e2",
+        catalog=catalog,
+        universe_rule=rule,
+        warmup_calendar_days=50,
+        trading_calendar=days,
     )
     unresolved = epoch.model_copy(
         update={
@@ -1074,6 +1080,7 @@ def test_each_fund_must_cover_the_calendar_from_w0_start_to_w3_end(tmp_path: Pat
         "max_missing_sessions_per_symbol": 6,
         "missing_sessions": {c: 2, d: 6},
         "missing_ranges": {c: ["2022-08-29", "2022-08-30"], d: ["2023-04-21", "2023-04-28"]},
+        "calendar": {"source": "bundle_dates"},
     }
     assert full.manifest.checks["suspended_rows"] == 2  # The two interior sessions, flagged.
     # Nothing about later windows reaches the research zone.
@@ -1096,7 +1103,11 @@ def test_catalog_intervals_define_the_sessions_a_fund_must_cover(tmp_path: Path)
         schema_overrides={"end": pl.Date},
     )
     arguments = dict(
-        dataset_id="cn_etf_e2", catalog=catalog, universe_rule=rule, warmup_calendar_days=50
+        dataset_id="cn_etf_e2",
+        catalog=catalog,
+        universe_rule=rule,
+        warmup_calendar_days=50,
+        trading_calendar=days,
     )
 
     # A fund owes nothing before its catalog interval begins.
@@ -1117,6 +1128,125 @@ def test_catalog_intervals_define_the_sessions_a_fund_must_cover(tmp_path: Path)
     assert accepted.snapshots["full"].manifest.checks["calendar_coverage"]["missing_sessions"] == {
         late: 3
     }
+
+
+def test_independent_calendar_sees_the_session_that_every_fund_lacks(tmp_path: Path) -> None:
+    gap = BUILD_DAYS[200]
+    bars = dict.fromkeys(BUNDLE_SYMBOLS, [day for day in BUILD_DAYS if day != gap])
+    _flat_bundle(tmp_path / "work", bars, BUILD_SPAN)
+
+    def build(**kwargs: Any):
+        return build_cn_etf_snapshots(
+            tmp_path / "work", _epoch(), provider="public_cache", symbols=BUNDLE_SYMBOLS, **kwargs
+        )
+
+    # The exchange calendar shows the session, and no allowance admits one that the snapshot
+    # calendar would omit.
+    refusal = re.escape(f"no fund has a bar on 1 trading sessions ({gap.isoformat()}..")
+    for allowance in (0, 5):
+        with pytest.raises(EtfIngestError, match=refusal):
+            build(trading_calendar=BUILD_DAYS, max_missing_sessions_per_symbol=allowance)
+    assert not (tmp_path / "work/snapshots").exists()
+
+    # The dates that occur in the bars cannot show it. The build passes with one session
+    # fewer, and its manifest says that the bars were their own calendar.
+    blind = build().snapshots["full"]
+    summary = blind.manifest.checks["calendar_coverage"]
+    assert summary["calendar"] == {"source": "bundle_dates"}
+    assert summary["missing_sessions"] == {}
+    assert summary["sessions"] == len(BUILD_DAYS) - W0_START_INDEX - 1
+    assert gap not in blind.calendar()["date"].to_list()
+
+
+def test_independent_calendar_checks_the_warm_up_and_every_bar_date(tmp_path: Path) -> None:
+    def build(work: str, **kwargs: Any):
+        return build_cn_etf_snapshots(
+            tmp_path / work, _epoch(), provider="public_cache", symbols=BUNDLE_SYMBOLS, **kwargs
+        )
+
+    # A session without any bar in the warm-up is a hole in the snapshot calendar too.
+    warm_gap = BUILD_DAYS[20]
+    assert warm_gap < _epoch().W0.start
+    holed = dict.fromkeys(BUNDLE_SYMBOLS, [day for day in BUILD_DAYS if day != warm_gap])
+    _flat_bundle(tmp_path / "holed", holed, BUILD_SPAN)
+    with pytest.raises(EtfIngestError, match="no fund has a bar on 1 trading sessions"):
+        build("holed", trading_calendar=BUILD_DAYS)
+
+    _flat_bundle(tmp_path / "work", dict.fromkeys(BUNDLE_SYMBOLS, BUILD_DAYS), BUILD_SPAN)
+    # A bar on a date that is not a session.
+    closed = BUILD_DAYS[150]
+    without = [day for day in BUILD_DAYS if day != closed]
+    stray = re.escape(f"bars exist on 1 dates that are not trading sessions ({closed.isoformat()}")
+    with pytest.raises(EtfIngestError, match=stray):
+        build("work", trading_calendar=without)
+    # A calendar that begins after the first warm-up bar, or does not span the epoch.
+    with pytest.raises(EtfIngestError, match="must cover the warm-up bars too"):
+        build("work", trading_calendar=BUILD_DAYS[5:])
+    for short in (BUILD_DAYS[:-1], BUILD_DAYS[W0_START_INDEX + 1 :]):
+        with pytest.raises(EtfIngestError, match="does not span 2022-03-01 to 2023-04-28"):
+            build("work", trading_calendar=short)
+    # A calendar that is not strictly ascending calendar dates.
+    as_datetimes = [pd.Timestamp(day).to_pydatetime() for day in BUILD_DAYS]
+    for malformed in ([], BUILD_DAYS[::-1], [*BUILD_DAYS[:3], *BUILD_DAYS[2:]], as_datetimes):
+        with pytest.raises(EtfIngestError, match="strictly ascending dates"):
+            build("work", trading_calendar=malformed)
+    assert not (tmp_path / "work/snapshots").exists()
+
+    # A versioned build cannot fall back to the dates in its bars.
+    rule = EtfUniverseRule(fund_types=("industry",), lookback_sessions=3, minimum_average_units=800)
+    catalog = pl.DataFrame(
+        {
+            INSTRUMENT: BUNDLE_SYMBOLS,
+            "fund_type": ["industry"] * 4,
+            "start": [BUILD_DAYS[0]] * 4,
+            "end": [None] * 4,
+        },
+        schema_overrides={"end": pl.Date},
+    )
+    with pytest.raises(EtfIngestError, match="require an independent trading calendar"):
+        build_cn_etf_snapshots(
+            tmp_path, _epoch(), dataset_id="cn_etf_e2", catalog=catalog, universe_rule=rule
+        )
+
+
+def test_independent_calendar_is_recorded_and_part_of_the_snapshot_identity(
+    tmp_path: Path,
+) -> None:
+    a, b, *_ = BUNDLE_SYMBOLS
+    late = BUILD_DAYS[260]
+    bars = dict.fromkeys(BUNDLE_SYMBOLS, BUILD_DAYS) | {b: [d for d in BUILD_DAYS if d != late]}
+    _flat_bundle(tmp_path / "work", bars, BUILD_SPAN)
+
+    def build(**kwargs: Any):
+        built = build_cn_etf_snapshots(
+            tmp_path / "work", _epoch(), provider="public_cache", symbols=BUNDLE_SYMBOLS, **kwargs
+        )
+        return built.snapshots["full"]
+
+    # One fund's own gap is still counted per symbol against the exchange calendar.
+    sessions = BUILD_DAYS[W0_START_INDEX:]
+    with pytest.raises(EtfIngestError, match=f"{b} lacks 1 of {len(sessions)} required sessions"):
+        build(trading_calendar=BUILD_DAYS)
+
+    # A longer pinned calendar is fine: only its sessions inside the window are recorded.
+    longer = _trading_days(date(2021, 6, 1), 600)
+    assert longer[0] < BUILD_DAYS[0] and longer[-1] > BUILD_DAYS[-1]
+    pinned = build(trading_calendar=longer, max_missing_sessions_per_symbol=1)
+    summary = pinned.manifest.checks["calendar_coverage"]
+    joined = "\n".join(day.isoformat() for day in sessions)
+    assert summary["calendar"] == {
+        "source": "independent",
+        "sessions_sha256": hashlib.sha256(joined.encode()).hexdigest(),
+    }
+    assert summary["sessions"] == len(sessions) and summary["missing_sessions"] == {b: 1}
+    assert late in pinned.calendar()["date"].to_list()
+
+    # The same request is the same snapshot. Without the calendar it is another one.
+    again = build(trading_calendar=BUILD_DAYS, max_missing_sessions_per_symbol=1)
+    assert again.snapshot_id == pinned.snapshot_id
+    blind = build(max_missing_sessions_per_symbol=1)
+    assert blind.snapshot_id != pinned.snapshot_id
+    assert blind.manifest.checks["calendar_coverage"]["calendar"] == {"source": "bundle_dates"}
 
 
 def test_snapshot_identity_is_the_bundle_content_not_the_fetch_time(
