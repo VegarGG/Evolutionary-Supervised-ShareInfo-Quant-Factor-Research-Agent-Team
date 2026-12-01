@@ -8,8 +8,14 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import stat
+import subprocess
+import sys
+import time
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -25,7 +31,6 @@ from qfh_evo.guard import (
     record_stage_a_authority,
 )
 from qfh_evo.runner import (
-    DRY_RUN_RELAY_KEY,
     EVO_TOOLS,
     OFFLINE_UPSTREAM_KEY,
     build_dsh_child_env,
@@ -385,38 +390,141 @@ def test_live_entrypoints_check_provider_and_unknown_controls_before_credentials
     check(BudgetRefused, "unresolved unknown charge")
 
 
-def test_ui_dry_run_reads_no_credential_and_opens_no_ledger(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("evaluator", [True, False])
+def test_ui_dry_run_only_previews_launch(
+    evaluator: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     _forbid_credential_reads(monkeypatch)
+    private = tmp_path / "private"
+    campaign = private / "evo-campaigns" / "ui-dry"
+    home = campaign / "dsh-web-home"
+    home.mkdir(parents=True)
+    store = home / ".credentials.yaml"
+    store.write_text("preserve the current session's relay")
+    private.chmod(0o750)
 
-    def no_ledger(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("the dry run opened a ledger")
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("a dry run attempted live launch setup")
 
-    monkeypatch.setattr(ui, "open_stage_a_ledger", no_ledger)
-    private = _private_with_dataset(tmp_path)
+    for name in ("open_stage_a_ledger", "SupervisedEvaluator", "install_dsh_plugin", "ui_services"):
+        monkeypatch.setattr(ui, name, unexpected)
 
-    summary = ui.prepare_ui_session(
-        private_dir=private, dataset_key="csi300_s1", campaign_id="ui-dry", dry_run=True
-    )
-
-    assert summary["status"] == "dry_run_ready"
+    args = ["--private", str(private), "--campaign-id", "ui-dry", "--dry-run", "--install-plugin"]
+    if not evaluator:
+        args.append("--no-evaluator")
+    assert ui.main(args) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["evaluator"] == ("paired" if evaluator else "external")
     assert summary["credentials_read"] is False and summary["ledger_opened"] is False
-    assert not (private / "campaign").exists()
-    store = yaml.safe_load(
-        (private / "evo-campaigns/ui-dry/dsh-web-home/.credentials.yaml").read_text("utf-8")
+    assert summary["routing"]["allowed_models"] == ["glm-5.3-flash", "glm-5.4"]
+    assert store.read_text() == "preserve the current session's relay"
+    assert set(private.rglob("*")) == {private / "evo-campaigns", campaign, home, store}
+    assert stat.S_IMODE(private.stat().st_mode) == 0o750
+
+
+def test_default_ui_waits_for_its_evaluator_then_runs_the_final_drain(tmp_path, monkeypatch):
+    private = _private_with_dataset(tmp_path)
+    root = private / "evo-campaigns" / "interactive-evo-ui"
+    status_file = root / "ipc/feedback/.evaluator.status.json"
+    monkeypatch.setattr(ui, "prepare_ui_session", lambda **_: {"camp_root": root})
+
+    def web(prepared, port, install_plugin, alive):
+        assert prepared["camp_root"] == root
+        assert alive() and json.loads(status_file.read_text())["state"] == "ready"
+        return 0
+
+    monkeypatch.setattr(ui, "_serve_web", web)
+    assert ui.main(["--private", str(private)]) == 0
+    assert json.loads(status_file.read_text())["state"] == "stopped"
+    assert '"evaluated_count": 0' in (root / "eval_owner_private/evaluator.log").read_text()
+
+
+def test_ui_refuses_existing_evaluator_unless_external_mode_is_selected(tmp_path, monkeypatch):
+    private = _private_with_dataset(tmp_path)
+    root = private / "evo-campaigns" / "external"
+    args = ["--private", str(private), "--campaign-id", "external"]
+    monkeypatch.setattr(ui, "prepare_ui_session", lambda **_: {"camp_root": root})
+    web_calls = []
+    monkeypatch.setattr(ui, "_serve_web", lambda *args: web_calls.append(args[-1]) or 0)
+    external = ui.SupervisedEvaluator(
+        private_dir=private, dataset_key="csi300_s1", campaign_id="external"
     )
-    assert set(store["refs"].values()) == {DRY_RUN_RELAY_KEY}
-    patch_doc = yaml.safe_load(Path(summary["patch_file"]).read_text(encoding="utf-8"))
-    service = next(
-        svc
-        for entry in patch_doc
-        if "insert" in entry
-        for svc in entry["insert"]
-        if svc["id"] == "qfh-evo-service"
-    )
-    assert service["config"]["allowedModels"] == ["glm-5.3-flash", "glm-5.4"]
-    assert service["config"]["relayCredential"] == DRY_RUN_RELAY_KEY
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("the launcher tried to drain or settle an externally owned campaign")
+
+    monkeypatch.setattr(ui.SupervisedEvaluator, "drain", unexpected)
+    monkeypatch.setattr(ui, "restore_committed_manifests", unexpected)
+    monkeypatch.setattr(ui, "settle_archive", unexpected)
+    external.start()
+    try:
+        external.wait_ready()
+        assert ui.main(args) == 2
+        assert web_calls == []
+        assert ui.main([*args, "--no-evaluator"]) == 0
+        assert web_calls == [None] and external.alive()
+        assert '"evaluated_count"' not in external.log_path.read_text()
+    finally:
+        external.stop()
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_web_process_is_reaped_on_evaluator_loss_or_interrupt(tmp_path, monkeypatch, interrupted):
+    services = SimpleNamespace(session=SimpleNamespace(patch_file=tmp_path / "patch", env={}))
+    monkeypatch.setattr(ui, "ui_services", lambda _: nullcontext(services))
+    monkeypatch.setattr(ui, "isolated_workspace", lambda _: tmp_path)
+
+    class Web:
+        def wait(self, timeout):
+            if interrupted:
+                raise KeyboardInterrupt
+            raise subprocess.TimeoutExpired("dsh", timeout)
+
+    proc = Web()
+    stopped = []
+    monkeypatch.setattr(ui, "_stop_web", lambda child, timeout: stopped.append(child))
+    monkeypatch.setattr(ui.subprocess, "Popen", lambda *a, **kw: proc)
+    states = iter((True, True, False))
+    args = ({"camp_root": tmp_path}, 3000, False, lambda: next(states))
+    if interrupted:
+        assert ui._serve_web(*args) == 130
+    else:
+        with pytest.raises(RuntimeError, match="evaluator exited"):
+            ui._serve_web(*args)
+    assert stopped == [proc]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups")
+def test_web_descendant_has_time_to_close_after_launcher_exits(tmp_path):
+    script = """
+import os, signal, time
+from pathlib import Path
+
+if os.fork():
+    os._exit(0)
+def close(*_):
+    time.sleep(0.1)
+    Path('closed').touch()
+    os._exit(0)
+signal.signal(signal.SIGTERM, close)
+Path('ready').touch()
+signal.pause()
+"""
+    proc = subprocess.Popen([sys.executable, "-c", script], start_new_session=True, cwd=tmp_path)
+    try:
+        assert proc.wait(timeout=10) == 0
+        deadline = time.monotonic() + 5
+        while not (tmp_path / "ready").exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        ui._stop_web(proc, 1.0)
+        assert (tmp_path / "closed").exists()
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait(timeout=5)
 
 
 def test_ui_cli_refuses_a_live_launch_without_ledger(
@@ -483,6 +591,20 @@ def test_ui_guard_matches_the_sdk_guard_tools_models_store_and_environment(
         )
         other_tool = post(guard, {"model": "glm-5.4", "messages": message, "tools": [tool("bash")]})
         other_model = post(guard, {"model": "deepseek-flash", "messages": message})
+
+        patch = yaml.safe_load(services.session.patch_file.read_text())
+        by_id = {entry["id"]: entry for entry in patch if "id" in entry}
+        assert by_id["hmr"]["disabled"] and by_id["agent-team"]["config"]["defaultEnabled"]
+        (service,) = [
+            svc
+            for entry in patch
+            for svc in entry.get("insert", [])
+            if svc["id"] == "qfh-evo-service"
+        ]
+        assert service["config"]["allowedModels"] == ["glm-5.3-flash", "glm-5.4"]
+        assert service["config"]["daemonURL"] == services.daemon.url
+        assert service["config"]["relayURL"] == guard.base_url
+        assert service["config"]["relayCredential"] == guard.local_key
 
         env = services.session.env
         store = yaml.safe_load((ctx["dsh_home"] / ".credentials.yaml").read_text("utf-8"))

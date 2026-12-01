@@ -1516,3 +1516,16 @@ The hybrid Web workers also discarded candidates that passed the numerical
 W0 screen. Fresh and cached W0 tool responses now include the existing host
 screen's boolean verdict and failed-bar names. Submission recomputes the
 verdict on stored, unrounded evidence, and the Critic retains its decision.
+
+### Interactive evaluator ownership and local RPC shutdown
+
+The Web launcher now owns an evaluator by default. It waits for readiness
+before starting DSH, monitors the evaluator while serving the browser, and
+restores committed publications before the final drain. An operator already
+running an evaluator for the campaign selects `--no-evaluator`. A dry run
+prints the planned paths and routing without creating campaign state.
+
+For rejected research RPCs, the daemon explicitly frames an empty 401 and
+drains bodies with a valid, bounded length before closing the connection.
+This preserves the HTTP response on macOS loopback. Oversized or malformed
+lengths never determine how many bytes the rejection path reads.
