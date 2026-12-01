@@ -584,20 +584,37 @@ class ResearchDaemonServer:
             def log_message(self, *_args: object) -> None:
                 pass
 
+            def _reject_post(self, status: int, length: int | None) -> None:
+                if status == 401:
+                    self.send_response(status)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                else:
+                    self.send_error(status)
+                # Closing a socket with unread POST bytes can reset the response on macOS.
+                # Send it first so a client can see the rejection even if it stops uploading.
+                if length is not None and 0 < length <= max_request_bytes:
+                    self.connection.settimeout(1.0)
+                    try:
+                        self.rfile.read(length)
+                    except (ConnectionError, TimeoutError):
+                        pass
+
             def do_POST(self) -> None:
                 self.close_connection = True
-                if self.path != "/rpc":
-                    self.send_error(404)
-                    return
-                auth = self.headers.get("x-qfh-daemon-token", "")
-                if not secrets.compare_digest(auth, state.token):
-                    self.send_response(401)
-                    self.end_headers()
-                    return
                 try:
                     length = int(self.headers.get("Content-Length", "0"))
                 except ValueError:
-                    self.send_error(400)
+                    length = None
+                if self.path != "/rpc":
+                    self._reject_post(404, length)
+                    return
+                auth = self.headers.get("x-qfh-daemon-token", "")
+                if not secrets.compare_digest(auth, state.token):
+                    self._reject_post(401, length)
+                    return
+                if length is None:
+                    self._reject_post(400, length)
                     return
                 if not 0 < length <= max_request_bytes:
                     self.send_error(413)

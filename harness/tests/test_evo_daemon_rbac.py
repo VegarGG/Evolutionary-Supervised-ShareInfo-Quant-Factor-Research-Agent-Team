@@ -13,6 +13,7 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from http.client import HTTPConnection
 from pathlib import Path
 from typing import Any
 
@@ -783,9 +784,28 @@ def test_daemon_http_boundary_is_token_gated_and_fail_closed(
         ok = rpc(call).json()
         assert ok["ok"] is True and ok["result"]["member"]["role"] == "orchestrator"
 
-        assert rpc(call, token=None).status_code == 401
-        assert rpc(call, token="qfh-daemon-" + "0" * 32).status_code == 401
-        assert rpc(call, path="/owner").status_code == 404
+        # Exercise fresh connections with bodies larger than the handler's header buffer.
+        padded_call = json.dumps(call).encode().ljust(limit)
+        for _ in range(20):
+            for token in (None, "qfh-daemon-" + "0" * 32):
+                refused = rpc(padded_call, token=token)
+                assert refused.status_code == 401
+                assert refused.headers["Content-Length"] == "0"
+                assert refused.content == b""
+            assert rpc(padded_call, path="/owner").status_code == 404
+
+        # httpx validates Content-Length locally. Use the standard client to check the
+        # server's response when it can't determine a safe number of bytes to discard.
+        conn = HTTPConnection("127.0.0.1", server.server.server_port, timeout=5)
+        try:
+            conn.request(
+                "POST",
+                "/rpc",
+                headers={"Content-Length": "invalid", "x-qfh-daemon-token": state.token},
+            )
+            assert conn.getresponse().status == 400
+        finally:
+            conn.close()
         assert rpc(b"").status_code == 413
         assert rpc(b"x" * (limit + 1)).status_code == 413
 
