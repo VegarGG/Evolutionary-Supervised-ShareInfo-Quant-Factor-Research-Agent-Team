@@ -43,7 +43,7 @@ harness-evo-spend *args:
 harness-ui:
     PYTHONPATH=harness/src uv run --project harness --locked python harness/scripts/start_ui.py --install-plugin
 
-# Explicit operator launch; every model request still waits for an authorized window.
+# Interactive W0 research with its supervised evaluator; --no-evaluator uses an external one.
 harness-research-ui *args:
     PYTHONPATH=harness/src uv run --project harness --locked python -m qfh_evo.ui {{args}}
 

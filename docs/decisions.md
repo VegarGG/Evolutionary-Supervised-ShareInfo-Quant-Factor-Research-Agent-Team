@@ -1489,3 +1489,43 @@ check. The smoke now asserts that no publication is left pending and that every
 published candidate holds a terminal official tier. The `just` targets were not
 executed in the cloud container that produced this work, because `just` is not
 installed there. Their commands were run directly.
+
+## 2026-11-30 — Post-merge research feedback and browser session binding
+
+Concurrent tool calls in a new Web chat share one durable root claim. The
+archive tool can return the public research protocol card on explicit request.
+A candidate inspection synchronizes released feedback before reading the
+candidate. Its RPC returns flags only when the report matches the archived
+candidate, AST, protocol, tier and original flags. The evaluator's cross-campaign
+pending-trial scan uses the bounded regular-file reader and accounts for
+terminal quarantines. These changes preserve the numerical kernel used to
+compare factor return series.
+
+The [post-merge validation report](harness/POST_MERGE_STAGE_A_VALIDATION_2026-11-30.md)
+records the offline tests, live CLI comparison and real browser observations.
+
+During the browser validation the owner-authorized increase to the cumulative
+ceiling became necessary for worst-case reservations. `CumulativeCeiling` is
+an append-only ledger control. A revision check serializes competing owner
+updates. Each reservation reads the effective ceiling within its transaction
+and also enforces its package or Stage A sublimit. Revision 6 raised the
+founding 200 CNY cap to 226 CNY. The independent 50 CNY incremental allowance
+for the round stayed in force.
+
+The hybrid Web workers also discarded candidates that passed the numerical
+W0 screen. Fresh and cached W0 tool responses now include the existing host
+screen's boolean verdict and failed-bar names. Submission recomputes the
+verdict on stored, unrounded evidence, and the Critic retains its decision.
+
+### Interactive evaluator ownership and local RPC shutdown
+
+The Web launcher now owns an evaluator by default. It waits for readiness
+before starting DSH, monitors the evaluator while serving the browser, and
+restores committed publications before the final drain. An operator already
+running an evaluator for the campaign selects `--no-evaluator`. A dry run
+prints the planned paths and routing without creating campaign state.
+
+For rejected research RPCs, the daemon explicitly frames an empty 401 and
+drains bodies with a valid, bounded length before closing the connection.
+This preserves the HTTP response on macOS loopback. Oversized or malformed
+lengths never determine how many bytes the rejection path reads.

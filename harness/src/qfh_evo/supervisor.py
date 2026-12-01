@@ -308,6 +308,7 @@ def run_supervised(
     campaign: Callable[[Callable[[], bool]], dict[str, Any]],
     *,
     before_drain: Callable[[], None] | None = None,
+    drain_only_if_ready: bool = False,
 ) -> SupervisedRun:
     """Run `campaign(alive_probe)` beside a supervised evaluator daemon.
 
@@ -317,6 +318,8 @@ def run_supervised(
     with the evaluator report, so the caller can still record what the cleanup did.
     `before_drain` runs between the stop and the drain (the launcher uses it to restore
     committed manifests). An error in it is logged and does not skip the drain.
+    An interactive launch can limit both operations to a daemon that acquired its binding
+    and lock, since the campaign may already be served by an external evaluator.
     """
     log = get_event_log("qfh-evo-supervisor", "control")
     result: dict[str, Any] | None = None
@@ -339,15 +342,16 @@ def run_supervised(
         )
     finally:
         evaluator.stop()
-        if before_drain is not None:
-            try:
-                before_drain()
-            except Exception:
-                log.error(
-                    "before_drain_failed",
-                    run_id=evaluator.campaign_id,
-                    outcome="failed",
-                    exc_info=True,
-                )
-        drain = evaluator.drain()
+        if evaluator.ready or not drain_only_if_ready:
+            if before_drain is not None:
+                try:
+                    before_drain()
+                except Exception:
+                    log.error(
+                        "before_drain_failed",
+                        run_id=evaluator.campaign_id,
+                        outcome="failed",
+                        exc_info=True,
+                    )
+            drain = evaluator.drain()
     return SupervisedRun(result=result, error=error, evaluator=evaluator.report(drain))

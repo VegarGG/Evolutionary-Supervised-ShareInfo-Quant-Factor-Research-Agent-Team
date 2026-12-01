@@ -11,7 +11,9 @@ import sqlite3
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from http.client import HTTPConnection
 from pathlib import Path
 from typing import Any
 
@@ -122,6 +124,12 @@ def test_web_ui_root_claims_are_bounded_and_recorded(tmp_path: Path, world) -> N
     state = _state(tmp_path, world, log=captured, root_session_claims=1)
     # DSH names the first root chat itself. Exactly one unknown id may become the root.
     status = state.handle("archive_status", "dsh-chat-1", {})
+    assert "public_protocol" not in status
+    card = state.handle("archive_status", "dsh-chat-1", {"include_protocol": True})[
+        "public_protocol"
+    ]
+    assert card == state.workbench.protocol
+    assert set(card["gates"]) == {"w1_factor", "w1_strategy"}
     assert status["member"] == {
         "session_id": "dsh-chat-1",
         "role": "orchestrator",
@@ -146,6 +154,35 @@ def test_web_ui_root_claims_are_bounded_and_recorded(tmp_path: Path, world) -> N
 
 
 # --- Role separation ----------------------------------------------------------------------
+
+
+def test_concurrent_first_reads_share_one_web_root_claim(tmp_path, world, monkeypatch):
+    state = _state(tmp_path, world, root_session_claims=1)
+    registering, second_started, release = threading.Event(), threading.Event(), threading.Event()
+    register = state.archive.register_session
+
+    def delayed_registration(**kwargs):
+        registering.set()
+        assert release.wait(5)
+        register(**kwargs)
+
+    def second_read():
+        second_started.set()
+        return state.session_of("browser-chat")
+
+    monkeypatch.setattr(state.archive, "register_session", delayed_registration)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(state.session_of, "browser-chat")
+        try:
+            assert registering.wait(2)
+            second = pool.submit(second_read)
+            assert second_started.wait(2)
+            with pytest.raises(TimeoutError):
+                second.result(timeout=0.1)
+        finally:
+            release.set()
+        assert first.result() == second.result()
+    assert _session_rows(state) == [("browser-chat", "orchestrator", "root_claimed", None)]
 
 
 def test_role_tables_keep_submit_review_and_publish_apart() -> None:
@@ -747,9 +784,28 @@ def test_daemon_http_boundary_is_token_gated_and_fail_closed(
         ok = rpc(call).json()
         assert ok["ok"] is True and ok["result"]["member"]["role"] == "orchestrator"
 
-        assert rpc(call, token=None).status_code == 401
-        assert rpc(call, token="qfh-daemon-" + "0" * 32).status_code == 401
-        assert rpc(call, path="/owner").status_code == 404
+        # Exercise fresh connections with bodies larger than the handler's header buffer.
+        padded_call = json.dumps(call).encode().ljust(limit)
+        for _ in range(20):
+            for token in (None, "qfh-daemon-" + "0" * 32):
+                refused = rpc(padded_call, token=token)
+                assert refused.status_code == 401
+                assert refused.headers["Content-Length"] == "0"
+                assert refused.content == b""
+            assert rpc(padded_call, path="/owner").status_code == 404
+
+        # httpx validates Content-Length locally. Use the standard client to check the
+        # server's response when it can't determine a safe number of bytes to discard.
+        conn = HTTPConnection("127.0.0.1", server.server.server_port, timeout=5)
+        try:
+            conn.request(
+                "POST",
+                "/rpc",
+                headers={"Content-Length": "invalid", "x-qfh-daemon-token": state.token},
+            )
+            assert conn.getresponse().status == 400
+        finally:
+            conn.close()
         assert rpc(b"").status_code == 413
         assert rpc(b"x" * (limit + 1)).status_code == 413
 

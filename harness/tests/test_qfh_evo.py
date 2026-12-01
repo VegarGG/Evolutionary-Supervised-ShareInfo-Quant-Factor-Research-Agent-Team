@@ -937,15 +937,6 @@ def test_evo_ui_dry_run_entrypoint(tmp_path: Path) -> None:
     import subprocess
     import sys
 
-    import yaml
-
-    built, _epoch, _full_proto, _pub_card, _data, _source = _make_fixture_world(
-        tmp_path / "fixture"
-    )
-    ds_dir = tmp_path / "datasets" / "csi300_s1"
-    ds_dir.mkdir(parents=True, exist_ok=True)
-    (ds_dir / "snapshots").symlink_to(built.snapshots["research"].path.parents[1])
-
     repo = Path(__file__).resolve().parents[2]
     env = {
         **os.environ,
@@ -978,21 +969,9 @@ def test_evo_ui_dry_run_entrypoint(tmp_path: Path) -> None:
     summary = json.loads(proc.stdout)
     assert summary["status"] == "dry_run_ready"
     assert Path(summary["web_credentials_patch"]).is_file()
-    patch_path = Path(summary["patch_file"])
-    assert patch_path.is_file()
-
-    patch_doc = yaml.safe_load(patch_path.read_text(encoding="utf-8"))
-    by_id = {entry["id"]: entry for entry in patch_doc if isinstance(entry, dict) and "id" in entry}
-    assert by_id["hmr"]["disabled"] is True
-    assert by_id["agent-team"]["config"]["defaultEnabled"] is True
-
-    inserted = [
-        entry["insert"] for entry in patch_doc if isinstance(entry, dict) and "insert" in entry
-    ]
-    services = [svc for group in inserted for svc in group if svc.get("id") == "qfh-evo-service"]
-    assert len(services) == 1
-    assert services[0]["config"]["daemonURL"].startswith("http://127.0.0.1:")
-    assert services[0]["config"]["relayURL"].startswith("http://127.0.0.1:")
+    assert summary["evaluator"] == "paired"
+    assert not Path(summary["patch_file"]).exists()
+    assert not (tmp_path / "evo-campaigns").exists()
 
     isolation_probe = (
         "import sys, qfh_evo.ui; "

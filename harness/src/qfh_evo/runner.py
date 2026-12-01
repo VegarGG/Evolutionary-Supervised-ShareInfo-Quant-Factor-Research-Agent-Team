@@ -394,7 +394,7 @@ def configure_dsh_session(
 
 
 def write_dsh_evo_patch(
-    patch_path: Path,
+    patch_path: Path | None,
     *,
     roles_cfg: dict[str, Any],
     profile_name: str,
@@ -404,7 +404,7 @@ def write_dsh_evo_patch(
     relay_key: str,
     include_web_overrides: bool = False,
 ) -> dict[str, Any]:
-    """Emit a concrete DSH Cordis patch configuring heterogeneous models, presets, and evo tools."""
+    """Return the role routing and, when requested, write the matching DSH Cordis patch."""
     prof = roles_cfg["profiles"][profile_name]["roles"]
     models_cfg = roles_cfg["models"]
     used_models = sorted({r["model"] for r in prof.values()})
@@ -566,7 +566,8 @@ def write_dsh_evo_patch(
             },
         ]
     )
-    patch_path.write_text(yaml.safe_dump(patch_doc, sort_keys=False), encoding="utf-8")
+    if patch_path is not None:
+        patch_path.write_text(yaml.safe_dump(patch_doc, sort_keys=False), encoding="utf-8")
     return {
         "orchestrator": {
             "provider": orch_prov,

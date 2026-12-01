@@ -20,6 +20,7 @@ import re
 import sqlite3
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import closing, contextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -763,6 +764,7 @@ class BoundedWorkbench:
         parent_ids: tuple[str, ...] = (),
         archive_expressions: dict[str, str] | None = None,
         archive_fingerprints: dict[str, dict[str, Any]] | None = None,
+        precritic_screen: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Quota-guarded, coarsened W0 factor + locked-backtest diagnostic evaluation."""
         val = self.validate_dsl(
@@ -903,12 +905,15 @@ class BoundedWorkbench:
                 }
             # The first claim finished: the next pass reuses its result, or claims if it failed.
 
-        if cached_row is not None:
-            saved = json.loads(cached_row)
-            out = {k: v for k, v in saved.items() if not k.startswith("_")}
-            out["quota_reused"] = True
+        def public_result(measured: dict[str, Any]) -> dict[str, Any]:
+            out = {k: v for k, v in measured.items() if not k.startswith("_")}
+            if precritic_screen is not None:
+                out["precritic_screen"] = precritic_screen(measured)
             out["quota"] = self.quota_status(worker_id, generation)
             return out
+
+        if cached_row is not None:
+            return {**public_result(json.loads(cached_row)), "quota_reused": True}
 
         assert trial_id is not None
         try:
@@ -1156,9 +1161,7 @@ class BoundedWorkbench:
                 "WHERE id=?",
                 (json.dumps(payload, sort_keys=True), trial_id),
             )
-        out = {k: v for k, v in payload.items() if not k.startswith("_")}
-        out["quota"] = self.quota_status(worker_id, generation)
-        return out
+        return public_result(payload)
 
 
 @contextmanager

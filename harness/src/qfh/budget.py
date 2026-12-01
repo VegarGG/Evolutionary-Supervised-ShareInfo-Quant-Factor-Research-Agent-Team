@@ -61,6 +61,15 @@ class ProviderAdmission(BaseModel):
     authority: str = Field(min_length=20)
 
 
+class CumulativeCeiling(BaseModel):
+    """Owner-authorized increase to the shared cumulative ceiling."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    kind: Literal["cumulative_ceiling"] = "cumulative_ceiling"
+    total_micro_cny: int = Field(gt=0, strict=True)
+    authority: str = Field(min_length=20)
+
+
 class StageAAuthority(BaseModel):
     """Optional Stage A control, appended to the ledger's config table.
 
@@ -156,6 +165,34 @@ class Ledger:
     def stage_a_authority(db):
         return Ledger._latest_control(db, "stage_a_authority")
 
+    def cumulative_ceiling(self, db) -> tuple[int, int]:
+        """Return the effective config revision and cap in the caller's transaction."""
+        control = self._latest_control(db, "cumulative_ceiling")
+        if control is None:
+            return 1, self.policy.total_micro_cny
+        return control["revision"], control["total_micro_cny"]
+
+    def record_cumulative_ceiling(self, control: CumulativeCeiling, *, expected_revision: int):
+        """Append an explicit increase while preserving the founding policy and all calls."""
+        with self.transaction() as db:
+            prior = self._latest_control(db, control.kind)
+            if prior and all(prior[k] == v for k, v in control.model_dump().items()):
+                return prior
+            revision, current = self.cumulative_ceiling(db)
+            if expected_revision != revision:
+                raise ValueError("cumulative ceiling revision changed")
+            if control.total_micro_cny <= current:
+                raise ValueError("new cumulative ceiling must exceed the current ceiling")
+            body = {
+                **control.model_dump(),
+                "previous_revision": revision,
+                "previous_total_micro_cny": current,
+                "at": datetime.now(UTC).isoformat(),
+            }
+            next_revision = self._next_revision(db)
+            db.execute("INSERT INTO config VALUES (?, ?)", (next_revision, json.dumps(body)))
+            return {"revision": next_revision, **body}
+
     def set_provider_admission(self, control: ProviderAdmission, *, expected_revision=None):
         """Operator-only cancellation/switch, atomic with dispatch; no ledger reset."""
         with self.transaction() as db:
@@ -183,9 +220,9 @@ class Ledger:
                 return prior
             if (prior["revision"] if prior else None) != expected_revision:
                 raise ValueError("Stage A authority changed")
-            if control.sublimit_micro_cny > self.policy.total_micro_cny:
+            if control.sublimit_micro_cny > self.cumulative_ceiling(db)[1]:
                 raise ValueError(
-                    "Stage A sublimit must stay within the original cumulative ceiling"
+                    "Stage A sublimit must stay within the effective cumulative ceiling"
                 )
             for call_id in control.acknowledged_call_ids:
                 if not db.execute(
@@ -310,12 +347,12 @@ class Ledger:
     ):
         """Shared atomic cash/concurrency/request checks for trusted funding adapters."""
         package = self.policy.package_micro_cny if package_allowance is None else package_allowance
-        if (
-            type(package) is not int
-            or not self.policy.package_micro_cny <= package <= self.policy.total_micro_cny
-        ):
-            raise ValueError("package amendment must stay within the original cumulative ceiling")
         with self.transaction() as db:
+            ceiling_revision, ceiling = self.cumulative_ceiling(db)
+            if type(package) is not int or not self.policy.package_micro_cny <= package <= ceiling:
+                raise ValueError(
+                    "package amendment must stay within the effective cumulative ceiling"
+                )
             control = self.provider_admission(db)
             if control and provider not in control["providers"]:
                 raise BudgetRefused("provider disabled by the owner's campaign instruction")
@@ -356,8 +393,9 @@ class Ledger:
             new = spent + reservation
             if new > package:
                 raise BudgetRefused("work-package budget exhausted or reserved")
-            if self._effective_total(db) + reservation > self.policy.total_micro_cny:
-                raise BudgetRefused("original cumulative budget exhausted or reserved")
+            if self._effective_total(db) + reservation > ceiling:
+                which = "original" if ceiling_revision == 1 else "amended"
+                raise BudgetRefused(f"{which} cumulative budget exhausted or reserved")
             db.execute(
                 "INSERT INTO calls (id,step,started,state,reserved,detail) VALUES (?,?,?,?,?,?)",
                 (request_id, step, now.isoformat(), "pending", reservation, detail),
@@ -403,6 +441,7 @@ class Ledger:
             ).fetchone()
             baseline = dict(baseline_row) if baseline_row else None
             effective = self._effective_total(db)
+            ceiling_revision, ceiling = self.cumulative_ceiling(db)
             provider_control = self.provider_admission(db)
             stage_a_control = self.stage_a_authority(db)
         settled = sum(c["charged"] or 0 for c in calls)
@@ -413,7 +452,10 @@ class Ledger:
             "unresolved_micro_cny": reserved,
             "cumulative_micro_cny": effective - reserved,
             "conservative_unreconciled_cumulative_micro_cny": self.policy.carry_micro_cny + settled,
-            "remaining_unreserved_micro_cny": self.policy.total_micro_cny - effective,
+            "original_total_micro_cny": self.policy.total_micro_cny,
+            "effective_total_micro_cny": ceiling,
+            "cumulative_ceiling_revision": ceiling_revision,
+            "remaining_unreserved_micro_cny": ceiling - effective,
             "invoice_verified": False,
             "provider_admission": provider_control,
             "stage_a_authority": stage_a_control,

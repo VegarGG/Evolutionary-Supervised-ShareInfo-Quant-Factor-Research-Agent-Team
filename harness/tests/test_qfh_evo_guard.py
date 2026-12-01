@@ -1464,3 +1464,31 @@ def test_guard_log_lines_carry_the_request_id_and_never_a_credential(
     assert failed["payload"]["call_state"] == "unknown"
     assert any(line["event"] == "guard_request_refused" for line in lines)
     assert {line["service"] for line in lines} == {"qfh-evo-guard"}
+
+
+def test_cumulative_ceiling_and_separate_stage_a_sublimit(tmp_path: Path) -> None:
+    from qfh.budget import CumulativeCeiling
+
+    base = Ledger(
+        tmp_path / "spend.db", _policy().model_copy(update={"carry_micro_cny": 200_000_000})
+    )
+    stage = StageASpendLedger(base, _roles(), "test", sublimit_micro_cny=109_078_753)
+    model = "glm-5.4"
+    step = "evo:test:glm-5.4:s"
+    bound = stage.reservation_for(model, 100, 16)[2]
+    with pytest.raises(BudgetRefused, match="200 CNY cumulative"):
+        stage.reserve_request("blocked", step, model, 100, 16)
+    amended = base.record_cumulative_ceiling(
+        CumulativeCeiling(total_micro_cny=226_000_000, authority=AUTHORITY), expected_revision=1
+    )
+    base._reserve("carry", "historical", datetime.now(UTC), 26_000_000 - bound)
+    tight = StageASpendLedger(base, _roles(), "test", sublimit_micro_cny=bound - 1)
+    with pytest.raises(BudgetRefused, match="sublimit"):
+        tight.reserve_request("sub", step, model, 100, 16)
+    assert stage.reserve_request("exact", step, model, 100, 16) == bound
+    with pytest.raises(BudgetRefused, match="226 CNY cumulative"):
+        stage.reserve_request("one-more", step, model, 100, 16)
+    snap = base.snapshot()
+    assert snap["remaining_unreserved_micro_cny"] == 0
+    exact = next(c for c in snap["calls"] if c["id"] == "exact")
+    assert json.loads(exact["detail"])["cumulative_ceiling_revision"] == amended["revision"]

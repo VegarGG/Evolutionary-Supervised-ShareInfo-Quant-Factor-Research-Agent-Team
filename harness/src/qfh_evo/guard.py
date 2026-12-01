@@ -340,8 +340,11 @@ class StageASpendLedger:
                     f"Stage A {sublimit / 1_000_000:g} CNY sublimit exhausted or reserved"
                 )
 
-            if self.base._effective_total(db) + reservation > self.base.policy.total_micro_cny:
-                raise BudgetRefused("Original 200 CNY cumulative campaign budget exhausted")
+            ceiling_revision, ceiling = self.base.cumulative_ceiling(db)
+            if self.base._effective_total(db) + reservation > ceiling:
+                raise BudgetRefused(
+                    f"{ceiling / 1_000_000:g} CNY cumulative campaign budget exhausted"
+                )
 
             detail = json.dumps(
                 {
@@ -357,6 +360,7 @@ class StageASpendLedger:
                     "sublimit_micro_cny": sublimit,
                     "provider_admission_revision": admission["revision"] if admission else None,
                     "stage_a_authority_revision": authority["revision"] if authority else None,
+                    "cumulative_ceiling_revision": ceiling_revision,
                     "guard_pid": os.getpid(),
                     "guard_started": _PROCESS_STARTED,
                 },

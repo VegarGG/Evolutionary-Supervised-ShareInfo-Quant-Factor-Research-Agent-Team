@@ -150,3 +150,76 @@ def test_reconciled_actual_total_is_still_capped(tmp_path):
         ):
             with pytest.raises(sqlite3.IntegrityError, match="append only"):
                 db.execute(statement)
+
+
+def test_cumulative_ceiling_applies_to_existing_ledgers_without_rewriting_history(tmp_path):
+    from qfh.budget import CumulativeCeiling, ProviderAdmission
+
+    p = policy(carry_micro_cny=199_999_999, package_micro_cny=100_000_000, concurrency=3)
+    ledger = Ledger(tmp_path / "spend.db", p)
+    other = Ledger(ledger.path, p)
+    ledger._reserve("old", "historic", NOW, 1)
+    ledger.unknown("old", "incomplete provider stream")
+    provider = ledger.set_provider_admission(
+        ProviderAdmission(
+            providers=["deepseek"], authority="Owner allowed this provider for testing"
+        )
+    )
+    with ledger.transaction() as db:
+        old_config = db.execute("SELECT * FROM config ORDER BY id").fetchall()
+        old_call = db.execute("SELECT * FROM calls WHERE id='old'").fetchone()
+
+    with pytest.raises(BudgetRefused, match="original cumulative"):
+        other._reserve("blocked", "new", NOW, 1)
+    control = CumulativeCeiling(
+        total_micro_cny=226_000_000, authority="Owner authorized this ceiling increase"
+    )
+    amended = ledger.record_cumulative_ceiling(control, expected_revision=1)
+    assert amended["previous_revision"] == 1
+    assert amended["previous_total_micro_cny"] == 200_000_000
+    assert other.record_cumulative_ceiling(control, expected_revision=1) == amended
+    next_control = control.model_copy(update={"total_micro_cny": 230_000_000})
+    with pytest.raises(ValueError, match="revision changed"):
+        other.record_cumulative_ceiling(next_control, expected_revision=1)
+    with pytest.raises(ValueError, match="must exceed"):
+        other.record_cumulative_ceiling(
+            control.model_copy(update={"total_micro_cny": 199_000_000}),
+            expected_revision=amended["revision"],
+        )
+
+    other._reserve("new", "new", NOW, 26_000_000)
+    with pytest.raises(BudgetRefused, match="amended cumulative"):
+        ledger._reserve("over", "another-step", NOW, 1)
+    snap = Ledger(ledger.path, p).snapshot()
+    assert snap["remaining_unreserved_micro_cny"] == 0
+    assert snap["effective_total_micro_cny"] == 226_000_000
+    assert snap["original_total_micro_cny"] == 200_000_000
+    assert snap["provider_admission"] == provider
+    assert snap["cumulative_ceiling_revision"] == amended["revision"]
+    assert snap["unresolved_micro_cny"] == 26_000_001
+    with ledger.transaction() as db:
+        assert db.execute("SELECT * FROM config ORDER BY id").fetchall()[:-1] == old_config
+        assert db.execute("SELECT * FROM calls WHERE id='old'").fetchone() == old_call
+        assert db.execute("SELECT COUNT(*) FROM calls").fetchone()[0] == 2
+
+
+def test_cumulative_ceiling_serializes_conflicting_owner_amendments(tmp_path):
+    from qfh.budget import CumulativeCeiling
+
+    ledger = Ledger(tmp_path / "spend.db", policy())
+
+    def attempt(target):
+        try:
+            return ledger.record_cumulative_ceiling(
+                CumulativeCeiling(
+                    total_micro_cny=target, authority="Owner authorized this ceiling increase"
+                ),
+                expected_revision=1,
+            )["total_micro_cny"]
+        except ValueError as exc:
+            assert "revision changed" in str(exc)
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = [result for result in pool.map(attempt, [225_000_000, 226_000_000]) if result]
+    assert outcomes == [ledger.snapshot()["effective_total_micro_cny"]]

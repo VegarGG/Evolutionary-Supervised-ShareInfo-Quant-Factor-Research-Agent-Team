@@ -7,7 +7,7 @@ Run Stage A commands from the repository root (`uv sync --project harness --lock
 - **Campaign (research runner with its supervised evaluator)**: `just harness-evo --dataset csi300_s2 --campaign-id my-run --generations 3`. This is an alias of `just harness-evo-paired` (`harness/scripts/run_evo_with_eval_daemon.py`). The launcher checks spend authority, credentials and the dataset before anything starts, waits until the evaluator reports ready, stops the campaign when the evaluator dies, and always ends with one `--once` drain. Exit codes: `0` complete, `1` incomplete or failed, `2` refused before research started.
 - **Research runner alone (`W0` only, for debugging the research side)**: `just harness-evo-research-only --dataset csi300_s2 --campaign-id my-run --generations 3` (`python -m qfh_evo.runner`). Publications stay pending until an evaluator processes them.
 - **Independent evaluator** runs development and eligible confirmation evaluations in a separate process. Use `just harness-evo-eval --dataset csi300_s1 --campaign-id my-run --daemon`. An explicit `--owner-unlock` record binds the separate holdout operation to a confirmed candidate and its evidence digest. `--accept-binding "<reason>"` is the owner action that binds the official ledger to changed metric code, or binds a ledger written before ledger bindings existed.
-- **Interactive Stage A Research UI (`W0` only)**: `just harness-research-ui --private .qfh-private --dataset csi300_s1 --install-plugin` (`python -m qfh_evo.ui`). It uses the same guard configuration as the campaign runner. `--dry-run` reads no credential and opens no ledger.
+- **Interactive Stage A Research UI.** Run `just harness-research-ui --dataset csi300_s1 --campaign-id my-run --install-plugin` to open a W0 research session with its own independent evaluator. The launcher waits for evaluator readiness, monitors it while serving DSH Web, and drains pending publications on shutdown. Operators can read released W1 feedback in the same chat. If a separate evaluator already serves the same private root, dataset and campaign ID, add `--no-evaluator` to leave its lifecycle to that operator. Use `--dry-run` to preview routing, paths and the selected evaluator mode without writing campaign files or starting services.
 - **Offline smoke**: `just harness-evo-smoke` (real DSH binary, scripted models, synthetic data, no spend).
 - Inspect spend and unresolved calls with `just harness-evo-spend status --ledger .qfh-private/campaign/spend.sqlite3` (read-only).
 
@@ -27,6 +27,10 @@ Research feedback reports the W1 result. The decision record describes the
 Use `python -m qfh_evo.calibration --help` for the seeded W0-only placebo and
 planted-signal checks. The native offline smoke builds its own disposable panel.
 
+The [post-merge validation report](../docs/harness/POST_MERGE_STAGE_A_VALIDATION_2026-11-30.md)
+records the paired live CLI and browser runs, W1 release checks, per-model
+charges and the limits of the comparison with November 27.
+
 ### Operating rules since 30 November 2026
 
 The [systems hardening record](../docs/decisions.md#2026-11-30--post-stage-a-systems-hardening)
@@ -38,8 +42,9 @@ For CLI and conversation testing, the existing shared ledger records calls and
 limits spend. `--sublimit-cny` selects the Stage A ceiling for a launch and
 defaults to `stage_a_budget.stage_a_sublimit_cny` in `configs/evo/roles.yaml`.
 Stage A usage accumulates across campaign IDs. All launches also share the
-200 CNY cumulative cap. Set the sublimit above existing Stage A exposure to
-leave room for the next worst-case reservation.
+cumulative ledger ceiling. The founding policy is 200 CNY. An owner-approved
+increase appends a revision through `Ledger.record_cumulative_ceiling`.
+Both ceilings must have room for the next worst-case reservation.
 
 The current `provider_admission` applies at preflight and again inside each
 reservation transaction. An empty provider list pauses dispatch. With no

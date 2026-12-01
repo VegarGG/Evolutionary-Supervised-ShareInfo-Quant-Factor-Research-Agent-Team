@@ -315,7 +315,10 @@ def decode_manifest(raw: bytes) -> OutboxManifest:
 
 def decode_released_report(raw: bytes) -> tuple[ReleasedReport, dict[str, Any]]:
     """Strict released-report parse. Returns the model and the document exactly as released."""
-    doc = parse_json_strict(raw)
+    try:
+        doc = parse_json_strict(raw)
+    except RecursionError as exc:
+        raise ValueError("released report nesting exceeds JSON decoder limit") from exc
     if not isinstance(doc, dict):
         raise ValueError("released report is not a JSON object")
     return ReleasedReport.model_validate(doc), doc

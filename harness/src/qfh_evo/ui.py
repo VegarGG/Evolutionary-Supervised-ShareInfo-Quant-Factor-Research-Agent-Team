@@ -7,17 +7,21 @@ Launches `dsh web` wired to:
 - `harness/configs/web-credentials.patch.yml` and a generated `evo-web.patch.yml`.
 
 The DSH child receives the guard's loopback relay key and a sanitized environment. A dry run
-reads no credential and opens no ledger.
+only prints the planned launch. By default an independent evaluator is supervised alongside
+the web server to deliver released W1 feedback.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import signal
 import subprocess
 import sys
-from collections.abc import Iterator
-from contextlib import contextmanager
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -26,7 +30,7 @@ from qfr_core.data.snapshot import ZoneDirs, current_snapshot
 
 from qfh.budget import BudgetRefused, Ledger
 from qfh.workspace import isolated_workspace
-from qfh_evo.daemon import ResearchDaemonServer, ResearchDaemonState
+from qfh_evo.daemon import ResearchDaemonServer
 from qfh_evo.datasets import DATASET_SPECS, REPO_ROOT
 from qfh_evo.guard import MultiRouteGuardProxy, load_evo_roles_config
 from qfh_evo.protocol_card import build_public_protocol_card
@@ -40,6 +44,14 @@ from qfh_evo.runner import (
     open_stage_a_ledger,
     profile_models,
     resolve_upstream_credentials,
+    write_dsh_evo_patch,
+)
+from qfh_evo.supervisor import (
+    EvaluatorStartError,
+    SupervisedEvaluator,
+    restore_committed_manifests,
+    run_supervised,
+    settle_archive,
 )
 from qfh_evo.systems import load_systems_config
 
@@ -58,7 +70,7 @@ def prepare_ui_session(
     ledger_override: Ledger | None = None,
     offline: bool = False,
 ) -> dict[str, Any]:
-    """Prepare W0 research state and DSH Web patch config without importing Evaluator.
+    """Preflight the UI and describe its configuration without importing the evaluator.
 
     A live launch opens the existing campaign ledger and reads the profile's credentials
     before any campaign folder is created. `offline=True` is the scripted test mode with a
@@ -68,53 +80,18 @@ def prepare_ui_session(
         raise ValueError(f"unknown dataset {dataset_key}; choose from {sorted(DATASET_SPECS)}")
     dspec = DATASET_SPECS[dataset_key]
     roles_cfg = load_evo_roles_config(REPO_ROOT / "configs/evo/roles.yaml")
-    proto_path = REPO_ROOT / dspec["protocol"]
-    pub_card = build_public_protocol_card(
-        proto_path, REPO_ROOT / "configs/release_policies/default_v1.yaml"
-    )
-
-    evo_ledger = None
-    creds: dict[str, str] = {}
-    if not dry_run:
-        evo_ledger = open_stage_a_ledger(
-            private_dir=private_dir,
-            roles_cfg=roles_cfg,
-            campaign_id=campaign_id,
-            sublimit_cny=sublimit_cny,
-            ledger_override=ledger_override,
-            offline=offline,
-        )
-        evo_ledger.check_admission(profile_models(roles_cfg, profile_name))
-        creds = resolve_upstream_credentials(private_dir, roles_cfg, profile_name, offline=offline)
-
-    zones = ZoneDirs.under(private_dir / dspec["dir"] / "snapshots")
-    res_snap_path = current_snapshot(zones.research)
-
     camp_root = private_dir / "evo-campaigns" / campaign_id
     dsh_home = camp_root / "dsh-web-home"
-    workspace = isolated_workspace(camp_root)
-
-    # DSH names a new root chat itself, so the daemon lets a configured number of unknown
-    # session ids claim the orchestrator role in this launch. Every other id is refused.
-    daemon_state = build_research_state(
-        research_snapshot_path=res_snap_path,
-        public_card=pub_card,
-        roles_cfg=roles_cfg,
-        camp_root=camp_root,
-        dataset_label=dspec["label"],
-        root_session_claims=load_systems_config().campaign.ui_root_session_claims,
-    ).daemon_state
-
+    patch_file = camp_root / "evo-web.patch.yml"
     if dry_run:
-        session_cfg = configure_dsh_session(
-            dsh_home=dsh_home,
-            patch_file=camp_root / "evo-web.patch.yml",
+        profile_models(roles_cfg, profile_name)
+        routing = write_dsh_evo_patch(
+            None,
             roles_cfg=roles_cfg,
             profile_name=profile_name,
             daemon_url="http://127.0.0.1:0/daemon",
-            daemon_token=daemon_state.token,
+            daemon_token="dry-run",
             relay_url="http://127.0.0.1:0/relay",
-            anthropic_base_url="http://127.0.0.1:0/anthropic",
             relay_key=DRY_RUN_RELAY_KEY,
             include_web_overrides=True,
         )
@@ -125,23 +102,35 @@ def prepare_ui_session(
             "campaign_id": campaign_id,
             "port": port,
             "dsh_home": str(dsh_home),
-            "workspace": str(workspace),
-            "patch_file": str(session_cfg.patch_file),
+            "workspace": str(camp_root / "research-workspace"),
+            "patch_file": str(patch_file),
             "web_credentials_patch": str(WEB_CREDENTIALS_PATCH),
-            "routing": session_cfg.routing,
+            "routing": routing,
             "credentials_read": False,
             "ledger_opened": False,
         }
 
+    evo_ledger = open_stage_a_ledger(
+        private_dir=private_dir,
+        roles_cfg=roles_cfg,
+        campaign_id=campaign_id,
+        sublimit_cny=sublimit_cny,
+        ledger_override=ledger_override,
+        offline=offline,
+    )
+    evo_ledger.check_admission(profile_models(roles_cfg, profile_name))
+    creds = resolve_upstream_credentials(private_dir, roles_cfg, profile_name, offline=offline)
+    zones = ZoneDirs.under(private_dir / dspec["dir"] / "snapshots")
     return {
+        "research_snapshot_path": current_snapshot(zones.research),
+        "public_card": build_public_protocol_card(REPO_ROOT / dspec["protocol"]),
+        "dataset_label": dspec["label"],
         "roles_cfg": roles_cfg,
         "profile_name": profile_name,
-        "daemon_state": daemon_state,
         "evo_ledger": evo_ledger,
         "creds": creds,
         "camp_root": camp_root,
         "dsh_home": dsh_home,
-        "workspace": workspace,
     }
 
 
@@ -159,8 +148,15 @@ def ui_services(ctx: dict[str, Any], *, http_client_factory=None) -> Iterator[Ui
     Uses the runner's guard and session builders, so the UI gets the same tool allowlist,
     model set, relay-key-only credential store and sanitized environment as the SDK path.
     """
-    daemon_state: ResearchDaemonState = ctx["daemon_state"]
     camp_root: Path = ctx["camp_root"]
+    daemon_state = build_research_state(
+        research_snapshot_path=ctx["research_snapshot_path"],
+        public_card=ctx["public_card"],
+        roles_cfg=ctx["roles_cfg"],
+        camp_root=camp_root,
+        dataset_label=ctx["dataset_label"],
+        root_session_claims=load_systems_config().campaign.ui_root_session_claims,
+    ).daemon_state
     with (
         ResearchDaemonServer(daemon_state) as daemon,
         build_stage_a_guard(
@@ -187,6 +183,74 @@ def ui_services(ctx: dict[str, Any], *, http_client_factory=None) -> Iterator[Ui
         yield UiServices(daemon=daemon, guard=guard, session=session_cfg)
 
 
+def _stop_web(proc: subprocess.Popen, timeout: float) -> None:
+    # The native launcher can exit before its Web descendants. Target the session that
+    # this launcher created, including when the main DSH process has already returned.
+    if os.name == "posix":
+        with suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGTERM)
+            deadline = time.monotonic() + timeout
+            while (remaining := deadline - time.monotonic()) > 0:
+                proc.poll()  # Reap the leader so a zombie cannot keep its group alive.
+                os.killpg(proc.pid, 0)
+                time.sleep(min(0.05, remaining))
+            os.killpg(proc.pid, signal.SIGKILL)
+    else:
+        proc.terminate()
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    proc.wait(timeout=timeout)
+
+
+def _serve_web(
+    prepared: dict[str, Any],
+    port: int,
+    install_plugin: bool,
+    evaluator_alive: Callable[[], bool] | None,
+) -> int:
+    settings = load_systems_config().launcher
+    dsh_bin = Path(sys.executable).with_name("dsh")
+    if install_plugin:
+        install_dsh_plugin(dsh_bin, prepared["dsh_home"], profile="web")
+
+    with ui_services(prepared) as services:
+        if evaluator_alive is not None and not evaluator_alive():
+            raise RuntimeError("evaluator exited before DSH Web started")
+        proc = subprocess.Popen(
+            [
+                str(dsh_bin),
+                "web",
+                "--patch",
+                str(WEB_CREDENTIALS_PATCH),
+                "--patch",
+                str(services.session.patch_file),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+                "--no-open",
+            ],
+            env=services.session.env,
+            start_new_session=os.name == "posix",
+            cwd=str(isolated_workspace(prepared["camp_root"])),
+        )
+        try:
+            if evaluator_alive is None:
+                return proc.wait()
+            while evaluator_alive():
+                try:
+                    return proc.wait(timeout=settings.evaluator_ready_poll_seconds)
+                except subprocess.TimeoutExpired:
+                    continue
+            raise RuntimeError("evaluator exited while DSH Web was running")
+        except KeyboardInterrupt:
+            return 130
+        finally:
+            _stop_web(proc, settings.dsh_shutdown_timeout_seconds)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--private", type=Path, default=REPO_ROOT / ".qfh-private")
@@ -201,11 +265,17 @@ def main(argv: list[str] | None = None) -> int:
         help="Stage A total exposure limit in CNY (default: roles.yaml)",
     )
     parser.add_argument("--install-plugin", action="store_true")
+    parser.add_argument(
+        "--evaluator",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="manage the paired evaluator (default); use --no-evaluator for an external daemon",
+    )
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
 
     private_dir = args.private.resolve()
-    if private_dir.is_dir():
+    if not args.dry_run and private_dir.is_dir():
         private_dir.chmod(0o700)
 
     try:
@@ -223,38 +293,48 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"status": "refused", "error": str(exc)}), file=sys.stderr)
         return 2
     if args.dry_run:
-        print(json.dumps(prepared, indent=2, sort_keys=True))
+        print(
+            json.dumps(
+                {**prepared, "evaluator": "paired" if args.evaluator else "external"},
+                indent=2,
+                sort_keys=True,
+            )
+        )
         return 0
 
-    dsh_bin = Path(sys.executable).with_name("dsh")
-    if args.install_plugin:
-        install_dsh_plugin(dsh_bin, prepared["dsh_home"], profile="web")
+    def serve(alive: Callable[[], bool] | None = None) -> int:
+        return _serve_web(prepared, args.port, args.install_plugin, alive)
 
-    with ui_services(prepared) as services:
-        proc = subprocess.Popen(
-            [
-                str(dsh_bin),
-                "web",
-                "--patch",
-                str(WEB_CREDENTIALS_PATCH),
-                "--patch",
-                str(services.session.patch_file),
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(args.port),
-                "--no-open",
-            ],
-            env=services.session.env,
-            cwd=str(prepared["workspace"]),
+    if not args.evaluator:
+        return serve()
+
+    evaluator = SupervisedEvaluator(
+        private_dir=private_dir, dataset_key=args.dataset, campaign_id=args.campaign_id
+    )
+    try:
+        run = run_supervised(
+            evaluator,
+            lambda alive: {"exit_code": serve(alive)},
+            before_drain=lambda: restore_committed_manifests(prepared["camp_root"]),
+            drain_only_if_ready=True,
         )
-        try:
-            proc.wait()
-        except KeyboardInterrupt:
-            proc.terminate()
-            proc.wait(timeout=load_systems_config().launcher.dsh_shutdown_timeout_seconds)
-        return int(proc.returncode or 0)
+    finally:
+        if evaluator.ready:
+            settle_archive(prepared["camp_root"])
+    if run.error is not None:
+        print(str(run.error), file=sys.stderr)
+        return 2 if isinstance(run.error, EvaluatorStartError) else 1
+    assert run.result is not None
+    exit_code = int(run.result["exit_code"])
+    if run.evaluator["exited_before_stop"] or run.evaluator["final_drain"]["status"] != "ok":
+        return exit_code or 1
+    return exit_code
 
 
 if __name__ == "__main__":
+    # Service supervisors may terminate the launcher directly instead of sending Ctrl-C.
+    def _terminate(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, _terminate)
     raise SystemExit(main())

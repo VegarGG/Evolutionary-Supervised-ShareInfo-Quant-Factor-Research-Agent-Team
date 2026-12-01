@@ -196,12 +196,13 @@ class CodingLedger(Ledger):
             or coding.maximum_output_tokens > self.policy.provider_max_output_tokens
         ):
             raise ValueError("GLM token maxima exceed the shared cash reservation bounds")
-        if coding.cash_package_micro_cny is not None and not (
-            self.policy.package_micro_cny
-            <= coding.cash_package_micro_cny
-            <= self.policy.total_micro_cny
-        ):
-            raise ValueError("package amendment must stay within the original cumulative ceiling")
+        if coding.cash_package_micro_cny is not None:
+            with self.transaction() as db:
+                _, ceiling = self.cumulative_ceiling(db)
+            if not self.policy.package_micro_cny <= coding.cash_package_micro_cny <= ceiling:
+                raise ValueError(
+                    "package amendment must stay within the effective cumulative ceiling"
+                )
 
     @property
     def cash_input_rate(self):
